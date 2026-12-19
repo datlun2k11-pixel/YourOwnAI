@@ -4,7 +4,7 @@
 import SwiftUI
 
 struct ChatView: View {
-    @StateObject private var model = ChatViewModel()
+    @ObservedObject var model: ChatViewModel
     @ObservedObject private var store = ProfileStore.shared
     @State private var draft = ""
     @FocusState private var inputFocused: Bool
@@ -18,6 +18,16 @@ struct ChatView: View {
         .navigationTitle(navTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                        model.sidebarOpen = true
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal")
+                }
+                .accessibilityLabel("Conversations")
+            }
             ToolbarItem(placement: .topBarLeading) {
                 NavigationLink {
                     SettingsView()
@@ -39,7 +49,9 @@ struct ChatView: View {
     }
 
     private var navTitle: String {
-        store.activeProfile.map { "\($0.model)" } ?? "YourOwnAI"
+        model.conversationTitle == "Chat"
+            ? (store.activeProfile.map { "\($0.model)" } ?? "YourOwnAI")
+            : model.conversationTitle
     }
 
     private var messageList: some View {

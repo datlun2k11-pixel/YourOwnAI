@@ -1,11 +1,49 @@
 // RootView — chat-first shell per the UI spec (main screen = chat).
+// The conversation drawer overlays from the leading edge.
 
 import SwiftUI
 
 struct RootView: View {
+    @StateObject private var model = ChatViewModel()
+
     var body: some View {
-        NavigationStack {
-            ChatView()
+        ZStack {
+            NavigationStack {
+                ChatView(model: model)
+            }
+            if model.sidebarOpen {
+                ConversationSidebar(model: model)
+                    .zIndex(2)
+            }
+            undoToast
+        }
+        .onAppear { model.loadConversations() }
+    }
+
+    @ViewBuilder
+    private var undoToast: some View {
+        if let deletion = model.pendingDeletion {
+            VStack {
+                Spacer()
+                HStack {
+                    Text("Deleted “\(deletion.summary.title)”")
+                        .font(.footnote)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Undo") {
+                        model.undoDelete()
+                        Haptics.impact(.light)
+                    }
+                    .font(.footnote.bold())
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 90)
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .zIndex(3)
         }
     }
 }

@@ -125,6 +125,18 @@ impl YoaCore {
     pub fn set_conversation_pinned(&self, id: String, pinned: bool) -> Result<(), YoaError> {
         self.db.set_pinned(&id, pinned)
     }
+
+    /// Insert a message into an existing conversation (used by Swift for
+    /// undo-delete restore, duplicates and imports).
+    pub fn append_message(
+        &self,
+        conversation_id: String,
+        role: String,
+        content: String,
+    ) -> Result<String, YoaError> {
+        self.db
+            .append_message(&conversation_id, &role, &content, None)
+    }
 }
 
 #[uniffi::export(callback_interface)]

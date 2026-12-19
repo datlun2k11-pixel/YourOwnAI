@@ -70,6 +70,18 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build-device.log | grep -E "error:|warning: (Swift|ld:)|BUILD" || true
           grep -q "\*\* BUILD SUCCEEDED \*\*" build-device.log || { tail -80 build-device.log; exit 1; }
+      - name: Package unsigned IPA
+        run: |
+          APP=build/DerivedData/Build/Products/Release-iphoneos/YourOwnAI.app
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          (cd build/ipa && zip -qry ../YourOwnAI-unsigned.ipa Payload)
+          ls -la build/YourOwnAI-unsigned.ipa
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YourOwnAI-unsigned-ipa
+          path: build/YourOwnAI-unsigned.ipa
       - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
