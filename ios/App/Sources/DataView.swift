@@ -56,7 +56,7 @@ struct DataView: View {
     private enum ExportFormat: String, Identifiable {
         case markdown, json
         var id: String { rawValue }
-        var ext: String { rawValue == .markdown ? "md" : "json" }
+        var ext: String { self == .markdown ? "md" : "json" }
     }
 
     @State private var confirmDelete = false

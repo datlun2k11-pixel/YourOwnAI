@@ -57,30 +57,42 @@ struct ConversationSidebar: View {
     }
 
     private var sections: [(label: String, items: [SidebarConversation])] {
-        let df = Date(timeIntervalSinceNow: 0)
         let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
         var today: [SidebarConversation] = []
         var yesterday: [SidebarConversation] = []
         var week: [SidebarConversation] = []
         var older: [SidebarConversation] = []
         for c in unpinned {
             let date = Date(timeIntervalSince1970: c.updatedAt)
-            if cal.isDate(date, inSameDayAs: df) {
+            let dayStart = cal.startOfDay(for: date)
+            let days = cal.dateComponents([.day], from: dayStart, to: todayStart).day ?? 999
+            if days <= 0 {
                 today.append(c)
-            } else if let days = cal.dateComponents([.day], from: date, to: df).day, days < 2 {
+            } else if days == 1 {
                 yesterday.append(c)
-            } else if let days = cal.dateComponents([.day], from: date, to: df).day, days < 7 {
+            } else if days < 7 {
                 week.append(c)
             } else {
                 older.append(c)
             }
         }
-        var result: [(String, [SidebarConversation])] = []
-        if !pinned.isEmpty { result.append(("Pinned", pinned)) }
-        if !today.isEmpty { result.append(("Today", today)) }
-        if !yesterday.isEmpty { result.append(("Yesterday", yesterday)) }
-        if !week.isEmpty { result.append(("Previous 7 days", week)) }
-        if !older.isEmpty { result.append(("Older", older)) }
+        var result: [(label: String, items: [SidebarConversation])] = []
+        if !pinned.isEmpty {
+            result.append((label: "Pinned", items: pinned))
+        }
+        if !today.isEmpty {
+            result.append((label: "Today", items: today))
+        }
+        if !yesterday.isEmpty {
+            result.append((label: "Yesterday", items: yesterday))
+        }
+        if !week.isEmpty {
+            result.append((label: "Previous 7 days", items: week))
+        }
+        if !older.isEmpty {
+            result.append((label: "Older", items: older))
+        }
         return result
     }
 

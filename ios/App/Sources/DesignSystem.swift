@@ -178,7 +178,8 @@ extension View {
 /// One settings row. Kind controls the trailing affordance:
 /// push → chevron.right, menu → up/down chevrons, toggle → UISwitch,
 /// action → normal button, destructive → red title, info → plain value.
-struct SettingsRow<Destination: View>: View {
+/// `Destination` defaults so non-push kinds need no explicit type.
+struct SettingsRow<Destination: View = EmptyView>: View {
     enum Kind {
         case push(() -> Destination)
         case menu(AnyView)
