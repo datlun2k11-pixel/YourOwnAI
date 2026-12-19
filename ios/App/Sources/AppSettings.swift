@@ -6,6 +6,7 @@ enum AppSettings {
     private static let toolsKey = "yoa.sandboxTools.v1"
     private static let askKey = "yoa.askBeforeRun.v1"
     private static let memoryKey = "yoa.memoryEnabled.v1"
+    private static let sidebarAnimKey = "yoa.sidebarAnimation.v1"
 
     /// Whether the model may call run_shell (M5).
     static var sandboxToolsEnabled: Bool {
@@ -23,5 +24,11 @@ enum AppSettings {
     static var memoryEnabled: Bool {
         get { UserDefaults.standard.object(forKey: memoryKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: memoryKey) }
+    }
+
+    /// Staggered sidebar fly-in (default on; Reduce Motion overrides).
+    static var sidebarAnimation: Bool {
+        get { UserDefaults.standard.object(forKey: sidebarAnimKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: sidebarAnimKey) }
     }
 }

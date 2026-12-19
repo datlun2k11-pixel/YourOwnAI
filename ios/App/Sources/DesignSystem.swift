@@ -44,6 +44,46 @@ enum Motion {
     static func ease(_ duration: Double = 0.2) -> Animation? {
         reduceMotion ? nil : .easeInOut(duration: duration)
     }
+
+    /// Sidebar row fly-in: tune ALL constants here.
+    enum SidebarRow {
+        static let duration: Double = 0.5
+        static let stagger: Double = 0.035
+        static let maxStaggeredRows = 10
+        static let startOffsetFactor: CGFloat = 0.6
+        /// Hit testing stays off until the settle completes.
+        static let interactiveAfter: Double = 0.6
+
+        /// easeOutBack: f(t) = 1 + c3*(t-1)^3 + c1*(t-1)^2, c1 = 1.70158.
+        static func easeOutBack(_ t: Double) -> Double {
+            let c1 = 1.70158
+            let c3 = c1 + 1
+            let x = t - 1
+            return 1 + c3 * x * x * x + c1 * x * x
+        }
+
+        static func delay(index: Int, reduceMotion: Bool) -> Double {
+            reduceMotion ? 0 : Double(min(index, maxStaggeredRows - 1)) * stagger
+        }
+
+        static func startOffset(width: CGFloat, reduceMotion: Bool) -> CGFloat {
+            reduceMotion ? 0 : -width * startOffsetFactor
+        }
+
+        static func offsetCurve(reduceMotion: Bool) -> Animation? {
+            if reduceMotion { return .easeOut(duration: 0.2) }
+            return .timingCurve(0.34, 1.56, 0.64, 1, duration: duration)
+        }
+
+        static func fadeCurve(reduceMotion: Bool) -> Animation? {
+            .easeOut(duration: reduceMotion ? 0.2 : duration * 0.4)
+        }
+
+        /// Whether the staggered fly-in runs at all.
+        static var enabled: Bool {
+            AppSettings.sidebarAnimation
+        }
+    }
 }
 
 /// Press feedback: subtle highlight + one light haptic per press.
