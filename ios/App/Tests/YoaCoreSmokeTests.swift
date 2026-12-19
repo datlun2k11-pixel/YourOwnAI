@@ -6,7 +6,7 @@ import XCTest
 
 final class YoaCoreSmokeTests: XCTestCase {
     func testCoreVersionReportsCrate() {
-        let version = coreVersion()
+        let version = YoaCoreService.shared.core.coreVersion()
         XCTAssertTrue(version.hasPrefix("yoa-core v"), "unexpected core version: \(version)")
     }
 }

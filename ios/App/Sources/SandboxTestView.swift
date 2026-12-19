@@ -59,20 +59,13 @@ struct SandboxTestView: View {
         }
         // Live output arrives via notifications; append it here.
         NotificationCenter.default.addObserver(
-            forName: .YOASandboxCommandDidOutput, object: nil, queue: .main
+            forName: .YOASandboxCommandDidOutput,  // imported from YOASandboxCommandDidOutputNotification
+            object: nil, queue: .main
         ) { note in
             if let line = note.userInfo?["line"] as? String {
                 output += line + "\n"
             }
         }
-    }
-}
-
-private extension Notification.Name {
-    // NSString constants ending in "Notification" import as
-    // NSNotification.Name directly (clang importer).
-    static var YOASandboxCommandDidOutput: Notification.Name {
-        YOASandboxCommandDidOutputNotification
     }
 }
 
