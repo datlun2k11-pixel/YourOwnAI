@@ -38,6 +38,14 @@ testing happens on real devices via unsigned IPA artifacts).
   with double confirm, accent color, font-size cap with live preview,
   haptics intensity + reduce motion. See docs/UI.md.
 
+- **Sidebar motion (pass 2.1)** — conversation rows fly in from the left on
+  sidebar open with easeOutBack overshoot (~10%), 35ms stagger capped at the
+  first 10 rows, opacity settles in the first 40%; chrome (search + headers)
+  leads by one step; hit testing disabled until settle; soft haptic when the
+  first row lands; "Sidebar animation" toggle in Settings → Haptics &
+  animations; Reduce Motion → plain 0.2s fade. Curve unit-tested in
+  SidebarMotionTests.
+
 ## Known rough edges (pass 2)
 - The stacked-chat effect needs iOS 16.4+ (`presentationBackground(.clear)`);
   on iOS 16.0–16.3 the sheet is standard opaque.

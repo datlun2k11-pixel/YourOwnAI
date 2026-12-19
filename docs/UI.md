@@ -52,6 +52,17 @@ insert `SettingsDivider()` between rows, omit on the last row.
   back chevron + inline title.
 - `presentationDragIndicator(.hidden)`, swipe-down to dismiss works.
 
+### Sidebar motion (Motion.SidebarRow)
+Constants live ONLY in `Motion.SidebarRow` (duration 0.5s, stagger 35ms,
+cap 10 rows, start offset 0.6× drawer width, easeOutBack
+`timingCurve(0.34, 1.56, 0.64, 1)`). Rows animate offset + opacity only
+(never layout); opacity has its own faster curve (settles ~40% in, no
+overshoot). Reset happens without animation on close; the drawer itself
+slides out with the standard spring. Reduce Motion or the "Sidebar
+animation" toggle off → plain 0.2s fade, no stagger. Hit testing is
+disabled for the first ~0.6s of an open. Curve is unit-tested
+(SidebarMotionTests).
+
 ## Previews
 Root + pushed screens have `#Preview` blocks (light/dark, XL Dynamic Type).
 Simulator screenshots are not available on this machine — device
