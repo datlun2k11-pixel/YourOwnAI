@@ -114,13 +114,12 @@ targets:
       # documented local step) — a nested xcodebuild from a script phase
       # crashes the build system service. See ARCHITECTURE.md 2.3.
       # Build the iSH engine with meson/ninja (mirrors iSH-ARM64's build phase).
+      # The wrapper repoints SRCROOT at the submodule for xcode-meson.sh.
       - name: Build iSH (meson)
         alwaysOutOfDate: true
         script: |
           set -e
-          "$SRCROOT/ish/app/xcode-meson.sh"
-          cd "$MESON_BUILD_DIR"
-          "$SRCROOT/ish/app/xcode-ninja.sh" $NINJA_TARGETS
+          "$SRCROOT/scripts/ish-meson.sh"
       # Bundle the Alpine 3.21 aarch64 rootfs (same source as iSH-ARM64).
       - name: Download Rootfs
         script: |
