@@ -51,14 +51,17 @@ final class ProfileStore: ObservableObject {
 
     private init() {
         let defaults = UserDefaults.standard
+        let loaded: [YoaProfile]
         if let data = defaults.data(forKey: Self.profilesKey),
            let decoded = try? JSONDecoder().decode([YoaProfile].self, from: data),
            !decoded.isEmpty {
-            profiles = decoded
+            loaded = decoded
         } else {
-            profiles = [.makeDefault()]
+            loaded = [.makeDefault()]
         }
-        activeProfileID = defaults.string(forKey: Self.activeKey) ?? profiles[0].id
+        let active = defaults.string(forKey: Self.activeKey) ?? loaded[0].id
+        profiles = loaded
+        activeProfileID = active
     }
 
     func save(_ profile: YoaProfile, apiKey: String?) {
