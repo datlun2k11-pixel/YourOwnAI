@@ -26,6 +26,8 @@ targets:
     sources:
       - path: ios/App/Sources
       - path: ios/App/Assets.xcassets
+      # ObjC sandbox bridge (YOASandbox.h/m) + bridging header dir
+      - path: ios/YOAKit
       # Rust UniFFI generated bindings (produced by scripts/build-rust.sh)
       - path: ios/Generated/Swift
         optional: true
