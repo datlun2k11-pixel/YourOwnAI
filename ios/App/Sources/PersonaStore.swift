@@ -44,14 +44,17 @@ final class PersonaStore: ObservableObject {
 
     private init() {
         let defaults = UserDefaults.standard
+        let loaded: [YoaPersona]
         if let data = defaults.data(forKey: Self.personasKey),
            let decoded = try? JSONDecoder().decode([YoaPersona].self, from: data),
            !decoded.isEmpty {
-            personas = decoded
+            loaded = decoded
         } else {
-            personas = Self.builtIns()
+            loaded = Self.builtIns()
         }
-        activePersonaID = defaults.string(forKey: Self.activeKey) ?? personas[0].id
+        let active = defaults.string(forKey: Self.activeKey) ?? loaded[0].id
+        personas = loaded
+        activePersonaID = active
     }
 
     private static func builtIns() -> [YoaPersona] {
