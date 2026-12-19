@@ -90,10 +90,12 @@ jobs:
       - name: Test (iOS Simulator)
         run: |
           set -o pipefail
+          UDID=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "Testing on simulator UDID: $UDID"
           for attempt in 1 2 3; do
             xcodebuild -project YourOwnAI.xcodeproj -scheme YourOwnAI \
               -configuration Debug \
-              -destination 'platform=iOS Simulator,name=iPhone 16' \
+              -destination "id=$UDID" \
               -derivedDataPath build/DerivedDataSim \
               CODE_SIGNING_ALLOWED=NO \
               test 2>&1 | tee test-sim.log | grep -E "error:|Test Case|Test Suite|TEST" || true
