@@ -7,7 +7,7 @@ import SwiftUI
 extension Theme {
     static let chat: Theme = {
         var theme = Theme.gitHub
-        theme.codeBlock = { configuration in
+        theme.codeBlock = BlockStyle { configuration in
             YOACodeBlock(configuration: configuration)
         }
         return theme
