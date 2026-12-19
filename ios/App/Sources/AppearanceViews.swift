@@ -142,6 +142,15 @@ struct HapticsMotionView: View {
                         title: "Reduce motion",
                         kind: .toggle($appearance.reduceMotion)
                     )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon: "sidebar.leading",
+                        title: "Sidebar animation",
+                        kind: .toggle(Binding(
+                            get: { AppSettings.sidebarAnimation },
+                            set: { AppSettings.sidebarAnimation = $0 }
+                        ))
+                    )
                 }
             }
             .padding(.vertical, 8)

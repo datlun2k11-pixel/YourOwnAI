@@ -11,6 +11,10 @@ struct ConversationSidebar: View {
     @State private var selected: Set<String> = []
     @State private var renaming: SidebarConversation?
     @State private var renameDraft = ""
+    /// Drives the fly-in: false = rows at start offset (invisible), true =
+    /// settled. Reset without animation on close so the next open replays.
+    @State private var rowsShown = false
+    @State private var rowsInteractive = true
 
     var body: some View {
         GeometryReader { geo in
@@ -37,6 +41,19 @@ struct ConversationSidebar: View {
     private var filtered: [SidebarConversation] {
         guard !query.isEmpty else { return model.conversations }
         return model.conversations.filter { $0.title.localizedCaseInsensitiveContains(query) }
+    }
+
+    /// Global visible order for the stagger (pinned first, then sections).
+    private var rowIndex: [String: Int] {
+        var map: [String: Int] = [:]
+        var i = 0
+        for section in sections {
+            for item in section.items {
+                map[item.id] = i
+                i += 1
+            }
+        }
+        return map
     }
 
     private var sections: [(label: String, items: [SidebarConversation])] {
@@ -71,22 +88,41 @@ struct ConversationSidebar: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             searchField
+                .modifier(SidebarChromeSlide(rowsShown: rowsShown, width: width))
             if editMode {
                 editBar
             }
             List {
                 ForEach(sections, id: \.label) { section in
-                    Section(section.label) {
+                    Section(header: Text(section.label)
+                        .modifier(SidebarChromeSlide(rowsShown: rowsShown, width: width))) {
                         ForEach(section.items) { conversation in
                             row(conversation)
+                                .modifier(SidebarRowSlide(
+                                    index: rowIndex[conversation.id] ?? 0,
+                                    rowsShown: rowsShown,
+                                    width: width,
+                                    interactive: rowsInteractive
+                                ))
                         }
                     }
                 }
             }
             .listStyle(.plain)
             .scrollDismissesKeyboard(.immediately)
+            .animation(Motion.ease(duration: 0.2), value: model.conversations.count)
         }
         .background(Color(.systemGroupedBackground))
+        .onChange(of: model.sidebarOpen) { open in
+            if open {
+                runStagger()
+            } else {
+                resetStagger()
+            }
+        }
+        .onAppear {
+            if model.sidebarOpen { runStagger() }
+        }
         .alert("Rename conversation", isPresented: Binding(
             get: { renaming != nil },
             set: { if !$0 { renaming = nil } }
@@ -99,6 +135,43 @@ struct ConversationSidebar: View {
                 renaming = nil
             }
             Button("Cancel", role: .cancel) { renaming = nil }
+        }
+    }
+
+    /// Flip rowsShown with per-row delay curves; hard-disable hit testing
+    /// until settle. Reduce Motion / setting off → plain 0.2s fade.
+    private func runStagger() {
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            rowsShown = false
+            rowsInteractive = false
+        }
+        let reduce = Motion.reduceMotion || !Motion.SidebarRow.enabled
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            rowsShown = true
+            let settle = reduce ? 0.2 : Motion.SidebarRow.interactiveAfter
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+                rowsInteractive = true
+            }
+            if !reduce {
+                // Soft haptic when the first row lands.
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: UInt64(Motion.SidebarRow.duration * 1_000_000_000))
+                    Haptics.impact(.light)
+                }
+            }
+        }
+    }
+
+    private func resetStagger() {
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            rowsShown = false
+            rowsInteractive = true
         }
     }
 
@@ -234,4 +307,46 @@ struct ConversationSidebar: View {
             selected.insert(id)
         }
     }
+}
+
+/// Chrome (search field, section headers): same curve, one step earlier
+/// than the first row (delay clamps to 0).
+private struct SidebarChromeSlide: ViewModifier {
+    let rowsShown: Bool
+    let width: CGFloat
+
+    func body(content: Content) -> some View {
+        let reduce = Motion.reduceMotion || !Motion.SidebarRow.enabled
+        content
+            .opacity(rowsShown ? 1 : 0)
+            .animation(Motion.SidebarRow.fadeCurve(reduceMotion: reduce), value: rowsShown)
+            .offset(x: rowsShown ? 0 : Motion.SidebarRow.startOffset(width: width, reduceMotion: reduce))
+            .animation(Motion.SidebarRow.offsetCurve(reduceMotion: reduce), value: rowsShown)
+    }
+}
+
+/// One conversation row: offset + opacity only (layout untouched). Opacity
+/// settles within the first ~40% without overshoot; the offset uses
+/// easeOutBack (overshoots ~8-12% of travel, then lands exactly at 0).
+/// Hit testing stays off until the settle window ends.
+private struct SidebarRowSlide: ViewModifier {
+    let index: Int
+    let rowsShown: Bool
+    let width: CGFloat
+    let interactive: Bool
+
+    func body(content: Content) -> some View {
+        let reduce = Motion.reduceMotion || !Motion.SidebarRow.enabled
+        let delay = Motion.SidebarRow.delay(index: index, reduceMotion: reduce)
+        content
+            .opacity(rowsShown ? 1 : 0)
+            .animation(Motion.SidebarRow.fadeCurve(reduceMotion: reduce)?.delay(delay), value: rowsShown)
+            .offset(x: rowsShown ? 0 : Motion.SidebarRow.startOffset(width: width, reduceMotion: reduce))
+            .animation(Motion.SidebarRow.offsetCurve(reduceMotion: reduce)?.delay(delay), value: rowsShown)
+            .disabled(!interactive)
+    }
+}
+
+#Preview("Sidebar motion") {
+    ConversationSidebar(model: ChatViewModel())
 }
