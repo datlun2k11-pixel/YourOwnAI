@@ -37,6 +37,9 @@ struct ChatView: View {
                 .accessibilityLabel("Settings")
             }
             ToolbarItem(placement: .topBarTrailing) {
+                personaMenu
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     model.startNewChat()
                 } label: {
@@ -150,6 +153,26 @@ struct ChatView: View {
         .padding(.vertical, 8)
         .background(.bar)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: model.isGenerating)
+    }
+
+    private var personaMenu: some View {
+        Menu {
+            ForEach(PersonaStore.shared.personas) { persona in
+                Button {
+                    PersonaStore.shared.activePersonaID = persona.id
+                    Haptics.impact(.light)
+                } label: {
+                    Label(
+                        persona.name,
+                        systemImage: persona.id == PersonaStore.shared.activePersonaID
+                            ? "checkmark" : persona.icon
+                    )
+                }
+            }
+        } label: {
+            Image(systemName: PersonaStore.shared.activePersona?.icon ?? "sparkles")
+        }
+        .accessibilityLabel("Switch persona")
     }
 
     private func submit() {

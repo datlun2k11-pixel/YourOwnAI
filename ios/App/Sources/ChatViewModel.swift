@@ -215,7 +215,7 @@ final class ChatViewModel: ObservableObject {
 
         let core = YoaCoreService.shared.core
         streamHandle = core.chatStream(
-            profile: ProfileStore.shared.ffiProfile(profile),
+            profile: ProfileStore.shared.ffiComposedProfile(profile),
             conversationId: conversationID,
             userText: text,
             callbacks: callbacks

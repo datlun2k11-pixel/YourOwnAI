@@ -107,6 +107,15 @@ final class ProfileStore: ObservableObject {
         )
     }
 
+    /// ffi profile with the active persona's instructions composed in.
+    func ffiComposedProfile(_ profile: YoaProfile) -> ProviderProfile {
+        var p = ffiProfile(profile)
+        p.systemPrompt = PersonaStore.composeSystemPrompt(
+            profile: profile, persona: PersonaStore.shared.activePersona
+        )
+        return p
+    }
+
     private func persist() {
         if let data = try? JSONEncoder().encode(profiles) {
             UserDefaults.standard.set(data, forKey: Self.profilesKey)

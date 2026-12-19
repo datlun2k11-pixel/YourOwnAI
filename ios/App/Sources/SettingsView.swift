@@ -42,6 +42,36 @@ struct SettingsView: View {
                     Text("API keys are stored in the iOS Keychain and never leave this device.")
                 }
 
+                Section("Behavior") {
+                    NavigationLink {
+                        PersonaListView()
+                    } label: {
+                        HStack {
+                            Image(systemName: PersonaStore.shared.activePersona?.icon ?? "sparkles")
+                                .foregroundStyle(.tint)
+                            Text("Persona")
+                            Spacer()
+                            Text(PersonaStore.shared.activePersona?.name ?? "Default")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    DisclosureGroup("Custom instructions") {
+                        TextEditor(text: Binding(
+                            get: { store.activeProfile?.systemPrompt ?? "" },
+                            set: { newValue in
+                                if var active = store.activeProfile {
+                                    active.systemPrompt = newValue.isEmpty ? nil : newValue
+                                    store.save(active, apiKey: nil)
+                                }
+                            }
+                        ))
+                        .frame(minHeight: 120)
+                        Text("Applied to every chat with this provider. The active persona's instructions are appended.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("About") {
                     LabeledContent("Core", value: YoaCoreService.shared.core.coreVersion())
                     LabeledContent("Version", value: appVersion)
