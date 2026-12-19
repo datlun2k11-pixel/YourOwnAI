@@ -22,7 +22,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install tooling
-        run: brew install xcodegen meson ninja
+        run: brew install xcodegen meson ninja llvm lld
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
