@@ -25,6 +25,7 @@ targets:
     platform: iOS
     sources:
       - path: ios/App/Sources
+      - path: ios/App/Assets.xcassets
       # Rust UniFFI generated bindings (produced by scripts/build-rust.sh)
       - path: ios/Generated/Swift
         optional: true
@@ -90,6 +91,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: "NO"
         INFOPLIST_FILE: ios/App/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: ios/YOAKit/YOAKit-Bridging-Header.h
         GCC_PREPROCESSOR_DEFINITIONS: "GUEST_ARM64=1"
         GUEST_ARCH: arm64
