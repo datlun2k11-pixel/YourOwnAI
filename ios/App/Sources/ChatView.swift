@@ -1,6 +1,6 @@
-// ChatView — M1: streaming chat with stop, error surface, and a minimal
-// top bar (sidebar + tool cards arrive in M2/M5).
+// ChatView — streaming chat, markdown rendering, and the M2 conversation UI.
 
+import MarkdownUI
 import SwiftUI
 
 struct ChatView: View {
@@ -184,10 +184,10 @@ struct MessageBubble: View {
                     .padding(.top, 2)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    // M2 replaces this with streaming markdown rendering.
-                    Text(row.text + (row.isStreaming ? "▍" : ""))
-                        .textSelection(.enabled)
+                    Markdown(row.text + (row.isStreaming ? " ▍" : ""))
+                        .markdownTheme(.chat)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
                 }
             }
             .accessibilityElement(children: .combine)
