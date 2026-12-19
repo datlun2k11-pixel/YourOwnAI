@@ -103,7 +103,7 @@ targets:
         ISH_JIT_EMIT: "NO"
         MESON_BUILD_DIR: "$(BUILT_PRODUCTS_DIR)/meson"
         NINJA_TARGETS: "libish.a libish_emu.a libfakefs.a"
-        HEADER_SEARCH_PATHS: "$(SRCROOT)/ish $(SRCROOT)/ish/deps/libarchive/libarchive $(SRCROOT)/ios/Generated/Swift"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/ish $(SRCROOT)/ish/app $(SRCROOT)/ish/deps/libarchive/libarchive $(SRCROOT)/ios/Generated/Swift"
         LIBRARY_SEARCH_PATHS: "$(BUILT_PRODUCTS_DIR)/meson $(SRCROOT)/build/libarchive/$(PLATFORM_NAME) $(SRCROOT)/ios/Generated/rust/$(PLATFORM_NAME)"
         OTHER_LDFLAGS: "-ObjC $(BUILT_PRODUCTS_DIR)/meson/libish.a $(BUILT_PRODUCTS_DIR)/meson/libish_emu.a $(BUILT_PRODUCTS_DIR)/meson/libfakefs.a -larchive -lyoa_core"
     configs:
