@@ -1,0 +1,178 @@
+name: YourOwnAI
+options:
+  bundleIdPrefix: app.yourownai
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  xcodeVersion: "16.0"
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    SWIFT_VERSION: "5.10"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+
+packages:
+  MarkdownUI:
+    url: https://github.com/gonzalezreal/swift-markdown-ui
+    from: 2.4.1
+
+targets:
+  YourOwnAI:
+    type: application
+    platform: iOS
+    sources:
+      - path: ios/App/Sources
+      # Rust UniFFI generated bindings (produced by scripts/build-rust.sh)
+      - path: ios/Generated/Swift
+        optional: true
+      # --- iSH ARM64 sandbox (submodule) ---
+      # Exact list mirroring iSH's iSH-ARM64 target sources (from
+      # ish/iSH.xcodeproj), plus ISHShellExecutor.m (the agent API), minus
+      # iSH's own entry points: main.m, hook.c, AccessibilityFixes.m and
+      # mach_exc.defs (their consumers are excluded too). See
+      # ARCHITECTURE.md section 2.3.
+      - path: ish/app/AboutAppearanceViewController.m
+      - path: ish/app/AboutExternalKeyboardViewController.m
+      - path: ish/app/AboutNavigationController.m
+      - path: ish/app/AboutViewController.m
+      - path: ish/app/AltIconViewController.m
+      - path: ish/app/AppDelegate.m
+      - path: ish/app/AppGroup.m
+      - path: ish/app/ArrowBarButton.m
+      - path: ish/app/BarButton.m
+      - path: ish/app/CurrentRoot.m
+      - path: ish/app/DebugServer.c
+      - path: ish/app/DelayedUITask.m
+      - path: ish/app/ExceptionExfiltrator.m
+      - path: ish/app/FakeFFmpeg.m
+      - path: ish/app/FontPickerViewController.m
+      - path: ish/app/IOSCalls.m
+      - path: ish/app/ISHShellExecutor.m
+      - path: ish/app/LocationDevice.m
+      - path: ish/app/NSObject+SaneKVO.m
+      - path: ish/app/PassthroughView.m
+      - path: ish/app/PasteboardDevice.m
+      - path: ish/app/ProgressReportViewController.m
+      - path: ish/app/Roots.m
+      - path: ish/app/RootsTableViewController.m
+      - path: ish/app/SceneDelegate.m
+      - path: ish/app/ScrollbarView.m
+      - path: ish/app/Terminal.m
+      - path: ish/app/TerminalView.m
+      - path: ish/app/TerminalViewController.m
+      - path: ish/app/Theme.m
+      - path: ish/app/ThemeViewController.m
+      - path: ish/app/ThemesViewController.m
+      - path: ish/app/UIApplication+OpenURL.m
+      - path: ish/app/UIViewController+Extras.m
+      - path: ish/app/UpgradeRootViewController.m
+      - path: ish/app/UserPreferences.m
+      - path: ish/tools/fakefs.c
+      - path: ish/app/iOSFS.m
+      # Runtime overlay applied to the guest rootfs (see CurrentRoot.m)
+      - path: ish/app/RootfsPatch.bundle
+        buildPhase: resources
+    dependencies:
+      - package: MarkdownUI
+      - framework: CoreLocation.framework
+      - framework: SystemConfiguration.framework
+      - sdk: libbz2.tbd
+      - sdk: libiconv.tbd
+      - sdk: libresolv.tbd
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.yourownai.YourOwnAI
+        PRODUCT_NAME: YourOwnAI
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: ios/App/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: ios/YOAKit/YOAKit-Bridging-Header.h
+        GCC_PREPROCESSOR_DEFINITIONS: "GUEST_ARM64=1"
+        GUEST_ARCH: arm64
+        ISH_LOG: ""
+        ISH_LOGGER: nslog
+        ISH_ENABLE_JIT: "YES"
+        ISH_JIT_EMIT: "NO"
+        MESON_BUILD_DIR: "$(BUILT_PRODUCTS_DIR)/meson"
+        NINJA_TARGETS: "libish.a libish_emu.a libfakefs.a"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/ish $(SRCROOT)/ish/deps/libarchive/libarchive $(SRCROOT)/ios/Generated/Swift"
+        LIBRARY_SEARCH_PATHS: "$(BUILT_PRODUCTS_DIR)/meson $(BUILT_PRODUCTS_DIR)/libarchive $(SRCROOT)/ios/Generated/rust/$(PLATFORM_NAME)"
+        OTHER_LDFLAGS: "-ObjC $(BUILT_PRODUCTS_DIR)/meson/libish.a $(BUILT_PRODUCTS_DIR)/meson/libish_emu.a $(BUILT_PRODUCTS_DIR)/meson/libfakefs.a $(BUILT_PRODUCTS_DIR)/libarchive/libarchive.a -lyoa_core"
+    configs:
+      Debug:
+        base:
+          GCC_PREPROCESSOR_DEFINITIONS: "GUEST_ARM64=1 DEBUG=1"
+      Release:
+        base:
+          GCC_PREPROCESSOR_DEFINITIONS: "GUEST_ARM64=1"
+    preBuildScripts:
+      # 1. Build libarchive static library (used by iSH's fakefs import/export).
+      - name: Build libarchive
+        alwaysOutOfDate: true
+        script: |
+          set -e
+          LIBARCHIVE_PROJ="$SRCROOT/ish/deps/libarchive.xcodeproj"
+          OUT_DIR="$BUILT_PRODUCTS_DIR/libarchive"
+          mkdir -p "$OUT_DIR"
+          if [ ! -f "$OUT_DIR/libarchive.a" ]; then
+            xcodebuild -project "$LIBARCHIVE_PROJ" -target libarchive \
+              -configuration Release -sdk "$PLATFORM_NAME" \
+              ARCHS="$ARCHS" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
+              SYMROOT="$OUT_DIR/sym" OBJROOT="$OUT_DIR/obj" build
+            find "$OUT_DIR/sym" -name "libarchive.a" -exec cp {} "$OUT_DIR/libarchive.a" \;
+          fi
+      # 2. Build the iSH engine with meson/ninja (mirrors iSH-ARM64's build phase).
+      - name: Build iSH (meson)
+        alwaysOutOfDate: true
+        script: |
+          set -e
+          "$SRCROOT/ish/app/xcode-meson.sh"
+          cd "$MESON_BUILD_DIR"
+          "$SRCROOT/ish/app/xcode-ninja.sh" $NINJA_TARGETS
+      # 3. Bundle the Alpine 3.21 aarch64 rootfs (same source as iSH-ARM64).
+      - name: Download Rootfs
+        script: |
+          set -e
+          ROOTFS_URL="${ROOTFS_URL:-dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.0-aarch64.tar.gz}"
+          if [ ! -f "$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/root.tar.gz" ]; then
+            curl -fSL "https://$ROOTFS_URL" -o "$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/root.tar.gz"
+          fi
+        outputFiles:
+          - "$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/root.tar.gz"
+      # 4. APK repositories file for the guest package manager.
+      - name: Generate APK Repositories
+        script: |
+          set -e
+          python3 "$SRCROOT/ish/app/gen_apk_repositories.py"
+        outputFiles:
+          - "$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/repositories.txt"
+
+  YourOwnAITests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ios/App/Tests
+    dependencies:
+      - target: YourOwnAI
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/YourOwnAI.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/YourOwnAI"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  YourOwnAI:
+    build:
+      targets:
+        YourOwnAI: all
+        YourOwnAITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - YourOwnAITests

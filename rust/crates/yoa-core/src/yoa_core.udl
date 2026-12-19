@@ -1,0 +1,6 @@
+/* YourOwnAI core UDL — M0 skeleton; extended in M1 with the streaming chat API. */
+
+namespace yoa_core {
+    /// Returns a short identity string for the embedded Rust core.
+    string core_version();
+};

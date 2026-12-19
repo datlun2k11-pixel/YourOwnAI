@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-checks:
+    name: Rust (fmt, clippy, test)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Format
+        working-directory: rust
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        working-directory: rust
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        working-directory: rust
+        run: cargo test --workspace
+
+  ios-build:
+    name: iOS (build + test)
+    runs-on: macos-15
+    timeout-minutes: 120
+    needs: rust-checks
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install tooling
+        run: brew install xcodegen meson ninja
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build Rust core + UniFFI bindings
+        run: ./scripts/build-rust.sh
+        env:
+          RUST_PROFILE: release
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Show destinations
+        run: xcrun simctl list devices available | head -30
+      - name: Build (iOS device, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project YourOwnAI.xcodeproj -scheme YourOwnAI \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build-device.log | grep -E "error:|warning: (Swift|ld:)|BUILD" || true
+          grep -q "\*\* BUILD SUCCEEDED \*\*" build-device.log || { tail -80 build-device.log; exit 1; }
+      - name: Build (iOS Simulator)
+        run: |
+          set -o pipefail
+          xcodebuild -project YourOwnAI.xcodeproj -scheme YourOwnAI \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedDataSim \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build-sim.log | grep -E "error:|BUILD" || true
+          grep -q "\*\* BUILD SUCCEEDED \*\*" build-sim.log || { tail -80 build-sim.log; exit 1; }
+      - name: Test (iOS Simulator)
+        run: |
+          set -o pipefail
+          xcodebuild -project YourOwnAI.xcodeproj -scheme YourOwnAI \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -derivedDataPath build/DerivedDataSim \
+            CODE_SIGNING_ALLOWED=NO \
+            test 2>&1 | tee test-sim.log | grep -E "error:|Test Case|Test Suite|TEST" || true
+          grep -q "\*\* TEST SUCCEEDED \*\*" test-sim.log || { tail -120 test-sim.log; exit 1; }
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build-device.log
+            build-sim.log
+            test-sim.log
+          if-no-files-found: ignore

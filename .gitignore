@@ -1,0 +1,28 @@
+# macOS
+.DS_Store
+
+# Xcode
+xcuserdata/
+*.xcodeproj/
+DerivedData/
+build/
+*.ipa
+Payload/
+
+# Generated Rust bindings + XCFramework
+ios/Generated/
+
+# Rust
+rust/target/
+
+# Swift Package Manager (resolved pins can stay, ignore build dirs)
+.build/
+
+# Meson / ninja build dirs produced by the iSH prebuild (inside DerivedData)
+meson/
+
+# node/npm artifacts from iSH's hterm compile step
+ish/deps/libapps/hterm/dist/
+
+# Local scratch
+*.local.xcconfig
