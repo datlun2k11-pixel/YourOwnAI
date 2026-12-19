@@ -26,7 +26,7 @@ No backend. No telemetry. No accounts.
 
 | Chat | Sandbox terminal | Settings |
 |---|---|---|
-| _chat screenshot_ | _terminal screenshot_ | _settings screenshot_ |
+| not yet | not yet | not yet |
 
 ## Install
 
