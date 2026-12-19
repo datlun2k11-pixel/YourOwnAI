@@ -22,7 +22,7 @@ for t in $TARGETS; do
   cargo build -p yoa-core --target "$t" --profile "$PROFILE"
 done
 
-mkdir -p "$GEN_DIR/rust" "$GEN_DIR/Swift"
+mkdir -p "$GEN_DIR/rust/iphoneos" "$GEN_DIR/rust/iphonesimulator" "$GEN_DIR/Swift"
 cp "target/aarch64-apple-ios/$PROFILE/libyoa_core.a"     "$GEN_DIR/rust/iphoneos/libyoa_core.a"
 cp "target/aarch64-apple-ios-sim/$PROFILE/libyoa_core.a" "$GEN_DIR/rust/iphonesimulator/libyoa_core.a"
 
