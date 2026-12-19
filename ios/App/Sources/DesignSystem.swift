@@ -178,15 +178,19 @@ extension View {
 /// One settings row. Kind controls the trailing affordance:
 /// push → chevron.right, menu → up/down chevrons, toggle → UISwitch,
 /// action → normal button, destructive → red title, info → plain value.
-/// `Destination` defaults so non-push kinds need no explicit type.
-struct SettingsRow<Destination: View = EmptyView>: View {
+struct SettingsRow: View {
     enum Kind {
-        case push(() -> Destination)
+        case push(AnyView)
         case menu(AnyView)
         case toggle(Binding<Bool>)
         case action(() -> Void)
         case destructive(() -> Void)
         case info
+
+        /// Trailing-closure sugar: `.push { Screen() }`.
+        static func push<D: View>(_ destination: @autoclosure @escaping () -> D) -> Kind {
+            .push(AnyView(destination()))
+        }
     }
 
     let icon: String
@@ -199,7 +203,7 @@ struct SettingsRow<Destination: View = EmptyView>: View {
         switch kind {
         case .push(let destination):
             NavigationLink {
-                destination()
+                destination
             } label: {
                 rowBody(trailing: trailingChevron)
             }
