@@ -72,13 +72,38 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Sandbox & tools") {
+                    Toggle(isOn: Binding(
+                        get: { AppSettings.sandboxToolsEnabled },
+                        set: { AppSettings.sandboxToolsEnabled = $0 }
+                    )) {
+                        Label("Allow run_shell tool", systemImage: "terminal")
+                    }
+                    Toggle(isOn: Binding(
+                        get: { AppSettings.askBeforeRun },
+                        set: { AppSettings.askBeforeRun = $0 }
+                    )) {
+                        Label("Ask before running", systemImage: "hand.raised")
+                    }
+                    NavigationLink {
+                        TerminalScreen()
+                    } label: {
+                        Label("Terminal", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                }
+
+                Section("Memory") {
+                    NavigationLink {
+                        MemoryView()
+                    } label: {
+                        Label("Memory facts", systemImage: "brain.head.profile")
+                    }
+                }
+
                 Section("About") {
                     LabeledContent("Core", value: YoaCoreService.shared.core.coreVersion())
                     LabeledContent("Version", value: appVersion)
                     LabeledContent("License", value: "GPL-3.0")
-                    NavigationLink("Sandbox diagnostics") {
-                        SandboxTestView()
-                    }
                 }
             }
             .navigationTitle("Settings")

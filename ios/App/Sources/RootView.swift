@@ -18,6 +18,19 @@ struct RootView: View {
             undoToast
         }
         .onAppear { model.loadConversations() }
+        .alert(
+            "Run command?",
+            isPresented: Binding(
+                get: { model.toolAwaitingApproval != nil },
+                set: { if !$0 { model.toolAwaitingApproval = nil } }
+            )
+        ) {
+            Button("Allow", role: .destructive) { model.approveTool() }
+            Button("Deny", role: .cancel) { model.denyTool() }
+        } message: {
+            Text(model.toolAwaitingApproval?.command ?? "")
+                .font(.system(.body, design: .monospaced))
+        }
     }
 
     @ViewBuilder

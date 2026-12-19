@@ -15,6 +15,8 @@ use crate::storage::ChatMessage;
 /// UniFFI callback adapter and tests can drive it.
 pub trait StreamSink: Sync {
     fn on_delta(&self, text: &str);
+    /// A tool call the model requested (M5). Fired as soon as assembled.
+    fn on_tool_call(&self, _id: &str, _name: &str, _arguments_json: &str) {}
 }
 
 // ---------- request building ----------
@@ -28,9 +30,21 @@ fn api_messages(history: &[ChatMessage], system_prompt: Option<&str>) -> Vec<Val
     }
     for m in history {
         match m.role.as_str() {
-            // tool rows are M5; skip them in v1 requests
             "user" | "assistant" => {
-                out.push(json!({"role": m.role, "content": m.content}));
+                let mut msg = json!({"role": m.role, "content": m.content});
+                if let Some(tj) = &m.tool_calls_json {
+                    if let Ok(calls) = serde_json::from_str::<Vec<Value>>(tj) {
+                        msg["tool_calls"] = Value::Array(calls);
+                    }
+                }
+                out.push(msg);
+            }
+            "tool" => {
+                let mut msg = json!({"role": "tool", "content": m.content});
+                if let Some(tc) = &m.tool_call_id {
+                    msg["tool_call_id"] = json!(tc);
+                }
+                out.push(msg);
             }
             _ => {}
         }
@@ -38,7 +52,29 @@ fn api_messages(history: &[ChatMessage], system_prompt: Option<&str>) -> Vec<Val
     out
 }
 
-fn request_body(profile: &ProviderProfile, history: &[ChatMessage]) -> Value {
+/// OpenAI-style `run_shell` tool definition (M5). Enabled per request.
+pub fn run_shell_tool_spec() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "run_shell",
+            "description": "Run a shell command inside the app's sandboxed Alpine Linux (aarch64, busybox) guest. Use for inspecting files, text processing, and quick computation. Prefer safe, non-destructive commands.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "The /bin/sh command to run"}
+                },
+                "required": ["command"]
+            }
+        }
+    })
+}
+
+fn request_body(
+    profile: &ProviderProfile,
+    history: &[ChatMessage],
+    tools: Option<&[Value]>,
+) -> Value {
     let mut body = json!({
         "model": profile.model,
         "messages": api_messages(history, profile.system_prompt.as_deref()),
@@ -50,6 +86,12 @@ fn request_body(profile: &ProviderProfile, history: &[ChatMessage]) -> Value {
     }
     if let Some(mt) = profile.max_tokens {
         body["max_tokens"] = json!(mt);
+    }
+    if let Some(tools) = tools {
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
+            body["tool_choice"] = json!("auto");
+        }
     }
     body
 }
@@ -111,12 +153,30 @@ fn find_line_end(s: &str) -> Option<usize> {
     s.find('\n').map(|i| i + 1)
 }
 
-/// A parsed chat.completion.chunk delta (subset we care about in M1).
+/// A parsed chat.completion.chunk delta (subset we care about).
 #[derive(Debug, Default, PartialEq)]
 pub struct ChunkDelta {
     pub content: Option<String>,
     pub role: Option<String>,
     pub finish_reason: Option<String>,
+    pub tool_calls: Vec<ToolCallDelta>,
+}
+
+/// One incremental tool_calls entry from a streaming delta.
+#[derive(Debug, Default, PartialEq)]
+pub struct ToolCallDelta {
+    pub index: usize,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub arguments: Option<String>,
+}
+
+/// A fully assembled tool call requested by the model (M5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCallRequest {
+    pub id: String,
+    pub name: String,
+    pub arguments_json: String,
 }
 
 /// Parse one `data:` payload into a delta. Returns Ok(None) for frames with
@@ -151,13 +211,45 @@ pub fn parse_chunk(data: &str) -> Result<Option<ChunkDelta>, YoaError> {
         .get("finish_reason")
         .and_then(|f| f.as_str())
         .map(|s| s.to_string());
-    if content.is_none() && role.is_none() && finish_reason.is_none() {
+    let tool_calls = delta
+        .and_then(|d| d.get("tool_calls"))
+        .and_then(|t| t.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    let index = t.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
+                    let id = t.get("id").and_then(|i| i.as_str()).map(|s| s.to_string());
+                    let function = t.get("function");
+                    let name = function
+                        .and_then(|f| f.get("name"))
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.to_string());
+                    let arguments = function
+                        .and_then(|f| f.get("arguments"))
+                        .and_then(|a| a.as_str())
+                        .map(|s| s.to_string());
+                    if id.is_none() && name.is_none() && arguments.is_none() {
+                        None
+                    } else {
+                        Some(ToolCallDelta {
+                            index,
+                            id,
+                            name,
+                            arguments,
+                        })
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if content.is_none() && role.is_none() && finish_reason.is_none() && tool_calls.is_empty() {
         return Ok(None);
     }
     Ok(Some(ChunkDelta {
         content,
         role,
         finish_reason,
+        tool_calls,
     }))
 }
 
@@ -167,14 +259,16 @@ pub async fn stream_chat(
     profile: &ProviderProfile,
     history: &[ChatMessage],
     content_out: &mut String,
+    tool_calls_out: &mut Vec<ToolCallRequest>,
     sink: &dyn StreamSink,
+    tools: Option<&[Value]>,
 ) -> Result<(), YoaError> {
     profile.validate()?;
     let client = http_client()?;
 
     if !profile.stream {
         // Non-streaming mode: one request, deliver as a single delta.
-        let body = request_body(profile, history);
+        let body = request_body(profile, history, tools);
         let resp = client
             .post(profile.completions_url())
             .bearer_auth(&profile.api_key)
@@ -195,17 +289,33 @@ pub async fn stream_chat(
         }
         let v: Value = serde_json::from_str(&text)
             .map_err(|e| YoaError::Api(format!("bad response JSON: {e}")))?;
-        let content = v
-            .pointer("/choices/0/message/content")
+        let message = v.pointer("/choices/0/message");
+        let content = message
+            .and_then(|m| m.get("content"))
             .and_then(|c| c.as_str())
             .unwrap_or_default()
             .to_string();
+        if let Some(calls) = message
+            .and_then(|m| m.get("tool_calls"))
+            .and_then(|t| t.as_array())
+        {
+            for call in calls {
+                if let Some(req) = assemble_tool_call(
+                    call.get("id").and_then(|i| i.as_str()).unwrap_or(""),
+                    call.pointer("/function/name").and_then(|n| n.as_str()),
+                    call.pointer("/function/arguments").and_then(|a| a.as_str()),
+                ) {
+                    sink.on_tool_call(&req.id, &req.name, &req.arguments_json);
+                    tool_calls_out.push(req);
+                }
+            }
+        }
         sink.on_delta(&content);
         *content_out = content;
         return Ok(());
     }
 
-    let body = request_body(profile, history);
+    let body = request_body(profile, history, tools);
     let resp = client
         .post(profile.completions_url())
         .bearer_auth(&profile.api_key)
@@ -227,20 +337,41 @@ pub async fn stream_chat(
         )));
     }
 
+    // Accumulates streaming tool_calls deltas keyed by their index.
+    let mut pending_tools: Vec<(usize, Option<String>, Option<String>, String)> = Vec::new();
     let mut stream = resp.bytes_stream();
     let mut parser = SseParser::default();
-    while let Some(item) = stream.next().await {
+    'outer: while let Some(item) = stream.next().await {
         let bytes = item.map_err(|e| YoaError::Network(e.to_string()))?;
         let chunk = String::from_utf8_lossy(&bytes);
         for event in parser.push(&chunk) {
             match event {
-                SseEvent::Done => return Ok(()),
+                SseEvent::Done => break 'outer,
                 SseEvent::Data(data) => {
                     if let Some(delta) = parse_chunk(&data)? {
                         if let Some(text) = &delta.content {
                             if !text.is_empty() {
                                 sink.on_delta(text);
                                 content_out.push_str(text);
+                            }
+                        }
+                        for tc in &delta.tool_calls {
+                            match pending_tools.iter_mut().find(|(i, _, _, _)| *i == tc.index) {
+                                Some(entry) => {
+                                    if entry.1.is_none() {
+                                        entry.1 = tc.id.clone();
+                                    }
+                                    if entry.2.is_none() {
+                                        entry.2 = tc.name.clone();
+                                    }
+                                    entry.3.push_str(tc.arguments.as_deref().unwrap_or(""));
+                                }
+                                None => pending_tools.push((
+                                    tc.index,
+                                    tc.id.clone(),
+                                    tc.name.clone(),
+                                    tc.arguments.clone().unwrap_or_default(),
+                                )),
                             }
                         }
                         if delta.finish_reason.is_some() {
@@ -252,7 +383,38 @@ pub async fn stream_chat(
             }
         }
     }
+    for (_, id, name, args) in pending_tools {
+        if let Some(req) = assemble_tool_call(&id.unwrap_or_default(), name.as_deref(), Some(&args))
+        {
+            sink.on_tool_call(&req.id, &req.name, &req.arguments_json);
+            tool_calls_out.push(req);
+        }
+    }
     Ok(())
+}
+
+/// Builds a ToolCallRequest from id/name/arguments, skipping empty calls.
+fn assemble_tool_call(
+    id: &str,
+    name: Option<&str>,
+    arguments: Option<&str>,
+) -> Option<ToolCallRequest> {
+    let name = name?.to_string();
+    Some(ToolCallRequest {
+        id: if id.is_empty() {
+            format!(
+                "call_{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos())
+                    .unwrap_or(0)
+            )
+        } else {
+            id.to_string()
+        },
+        name,
+        arguments_json: arguments.unwrap_or("{}").to_string(),
+    })
 }
 
 // ---------- models ----------
@@ -293,6 +455,47 @@ pub async fn fetch_models(profile: &ProviderProfile) -> Result<Vec<String>, YoaE
         Vec::new()
     };
     Ok(ids)
+}
+
+/// One-shot (non-streaming) summarization for the memory engine (M4).
+pub async fn summarize_conversation(
+    profile: &ProviderProfile,
+    history: &[ChatMessage],
+) -> Result<String, YoaError> {
+    profile.validate()?;
+    let client = http_client()?;
+    let mut body = request_body(profile, history, None);
+    let mut msgs = body["messages"].as_array().cloned().unwrap_or_default();
+    msgs.insert(
+        0,
+        json!({"role": "system", "content": "Summarize the durable facts and preferences about the user from this conversation as short bullet points, one fact per line starting with '- '. Omit trivia, greetings and one-off task details. Output only the bullet list."}),
+    );
+    body["messages"] = Value::Array(msgs);
+    body["stream"] = json!(false);
+    let resp = client
+        .post(profile.completions_url())
+        .bearer_auth(&profile.api_key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| YoaError::Network(e.to_string()))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| YoaError::Network(e.to_string()))?;
+    if !status.is_success() {
+        return Err(YoaError::Api(format!(
+            "HTTP {status}: {}",
+            truncate(&text, 400)
+        )));
+    }
+    let v: Value =
+        serde_json::from_str(&text).map_err(|e| YoaError::Api(format!("bad JSON: {e}")))?;
+    Ok(v.pointer("/choices/0/message/content")
+        .and_then(|c| c.as_str())
+        .unwrap_or_default()
+        .to_string())
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -340,7 +543,7 @@ mod tests {
             tool_call_id: None,
             created_at: 1.0,
         }];
-        let body = request_body(&profile(), &history);
+        let body = request_body(&profile(), &history, None);
         assert_eq!(body["model"], "gpt-test");
         assert_eq!(body["stream"], true);
         let msgs = body["messages"].as_array().unwrap();
@@ -419,5 +622,55 @@ mod tests {
             "https://example.com/v1/chat/completions"
         );
         assert_eq!(p.models_url(), "https://example.com/v1/models");
+    }
+
+    #[test]
+    fn parse_chunk_extracts_tool_call_deltas() {
+        let d = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"run_shell","arguments":"{\"co"}}]}}]}"#;
+        let delta = parse_chunk(d).unwrap().unwrap();
+        assert_eq!(delta.tool_calls.len(), 1);
+        assert_eq!(delta.tool_calls[0].id.as_deref(), Some("call_1"));
+        assert_eq!(delta.tool_calls[0].name.as_deref(), Some("run_shell"));
+        assert_eq!(delta.tool_calls[0].arguments.as_deref(), Some("{\"co"));
+    }
+
+    #[test]
+    fn api_messages_includes_tool_roundtrip() {
+        let history = vec![
+            ChatMessage {
+                id: "1".into(),
+                conversation_id: "c".into(),
+                role: "assistant".into(),
+                content: String::new(),
+                tool_calls_json: Some(
+                    r#"[{"id":"call_1","type":"function","function":{"name":"run_shell","arguments":"{\"command\":\"ls\"}"}}]"#
+                        .into(),
+                ),
+                tool_call_id: None,
+                created_at: 1.0,
+            },
+            ChatMessage {
+                id: "2".into(),
+                conversation_id: "c".into(),
+                role: "tool".into(),
+                content: "total 0".into(),
+                tool_calls_json: None,
+                tool_call_id: Some("call_1".into()),
+                created_at: 2.0,
+            },
+        ];
+        let msgs = api_messages(&history, None);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["tool_calls"][0]["id"], "call_1");
+        assert_eq!(msgs[1]["role"], "tool");
+        assert_eq!(msgs[1]["tool_call_id"], "call_1");
+    }
+
+    #[test]
+    fn run_shell_tool_spec_is_well_formed() {
+        let spec = run_shell_tool_spec();
+        assert_eq!(spec["type"], "function");
+        assert_eq!(spec["function"]["name"], "run_shell");
+        assert_eq!(spec["function"]["parameters"]["required"][0], "command");
     }
 }

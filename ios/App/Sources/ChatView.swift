@@ -65,14 +65,27 @@ struct ChatView: View {
                         emptyState
                     }
                     ForEach(model.rows) { row in
-                        MessageBubble(row: row)
-                            .id(row.id)
+                        Group {
+                            if row.role == "toolcall" {
+                                ToolCallCardView(
+                                    card: model.toolCards[row.id]
+                                        ?? ToolCardState(id: row.id, command: row.text, isRunning: false),
+                                    model: model
+                                )
+                            } else {
+                                MessageBubble(row: row)
+                            }
+                        }
+                        .id(row.id)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                     Color.clear.frame(height: 4).id("bottom-anchor")
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .animation(.spring(response: 0.3, dampingFraction: 0.85), value: model.rows)
             .onChange(of: model.rows) { new in
                 if let last = new.last {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
@@ -195,12 +208,7 @@ struct MessageBubble: View {
                     .padding(.vertical, 9)
                     .background(Color.accentColor.opacity(0.22), in: RoundedRectangle(cornerRadius: 18))
             }
-        } else if row.role == "tool" {
-            Text(row.text)
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
+        } else if !row.text.isEmpty {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "sparkles")
                     .foregroundStyle(.tint)
@@ -216,6 +224,86 @@ struct MessageBubble: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Assistant: \(row.text)")
         }
+    }
+}
+
+/// Collapsible card for one run_shell tool call (M5).
+struct ToolCallCardView: View {
+    let card: ToolCardState
+    @ObservedObject var model: ChatViewModel
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                    model.toolCards[card.id]?.collapsed.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "terminal")
+                        .foregroundStyle(.tint)
+                    if card.isRunning {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if let exit = card.exitCode {
+                        Image(systemName: exit == 0 ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .foregroundStyle(exit == 0 ? .green : .red)
+                    }
+                    Text(card.command)
+                        .font(.footnote.monospaced())
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: card.collapsed ? "chevron.down" : "chevron.up")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !card.collapsed {
+                Divider()
+                ScrollView {
+                    Text(card.output.isEmpty && card.isRunning ? "…" : card.output)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 180)
+                .padding(10)
+                HStack {
+                    Spacer()
+                    if !card.isRunning {
+                        Button {
+                            UIPasteboard.general.string = card.output
+                            Haptics.impact(.light)
+                            withAnimation { copied = true }
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                withAnimation { copied = false }
+                            }
+                        } label: {
+                            Label("Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.borderless)
+                        .tint(copied ? .green : .secondary)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+            }
+        }
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color(.systemGray4).opacity(0.5), lineWidth: 0.5)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Tool ran command \(card.command), \(card.isRunning ? "running" : "exit \(card.exitCode ?? -1)")")
     }
 }
 

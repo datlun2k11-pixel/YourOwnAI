@@ -209,6 +209,11 @@ struct ConversationSidebar: View {
                     ShareLink(item: model.exportText(for: conversation.id) ?? "") {
                         Label("Export as Markdown", systemImage: "square.and.arrow.up")
                     }
+                    Button {
+                        model.summarizeToMemory(conversation.id)
+                    } label: {
+                        Label("Save summary to memory", systemImage: "brain.head.profile")
+                    }
                     Button(role: .destructive) {
                         model.deleteConversation(conversation.id)
                     } label: {

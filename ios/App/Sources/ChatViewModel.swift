@@ -1,4 +1,5 @@
-// ChatViewModel — bridges the Rust streaming core to SwiftUI state.
+// ChatViewModel — bridges the Rust streaming core to SwiftUI state, drives
+// the run_shell agent loop (M5) and conversation management (M2).
 
 import Foundation
 import SwiftUI
@@ -12,6 +13,23 @@ struct ChatRow: Identifiable, Equatable {
     static func == (lhs: ChatRow, rhs: ChatRow) -> Bool {
         lhs.id == rhs.id && lhs.text == rhs.text && lhs.isStreaming == rhs.isStreaming
     }
+}
+
+/// Live state of one `run_shell` tool call shown as a collapsible card.
+struct ToolCardState: Identifiable {
+    let id: String
+    var command: String
+    var output: String = ""
+    var isRunning = true
+    var exitCode: Int?
+    var pid: Int32 = 0
+    var collapsed = true
+}
+
+/// A tool call awaiting user approval (ask-before-run).
+struct ToolApproval: Identifiable {
+    let id: String
+    let command: String
 }
 
 struct SidebarConversation: Identifiable, Equatable {
@@ -45,6 +63,15 @@ final class ChatViewModel: ObservableObject {
     @Published var conversations: [SidebarConversation] = []
     @Published var sidebarOpen = false
     @Published var pendingDeletion: PendingDeletion?
+    @Published var toolCards: [String: ToolCardState] = [:]
+    @Published var toolAwaitingApproval: ToolApproval?
+
+    /// Sequential execution of the tool calls of one assistant turn.
+    private var toolQueue: [String] = []
+    private var toolResults: [(id: String, exitCode: Int, output: String)] = []
+    /// Agent-loop depth guard: consecutive tool rounds in this turn.
+    private var toolRounds = 0
+    private let maxToolRounds = 6
 
     private var streamHandle: UInt64?
     /// Coalesces high-frequency deltas into ~30ms UI updates while the raw
@@ -59,13 +86,55 @@ final class ChatViewModel: ObservableObject {
     func load(conversationID: String?) {
         self.conversationID = conversationID
         rows = []
+        toolCards = [:]
+        toolQueue = []
+        toolResults = []
+        toolRounds = 0
         guard let id = conversationID else { return }
         Task {
             let msgs = try? YoaCoreService.shared.core.getMessages(conversationId: id)
-            rows = (msgs ?? []).compactMap { m in
-                guard m.role == "user" || m.role == "assistant" else { return nil }
-                return ChatRow(id: m.id, role: m.role, text: m.content)
+            var newRows: [ChatRow] = []
+            for m in msgs ?? [] {
+                if m.role == "toolcall-placeholder" { continue }
+                if let tj = m.toolCallsJson, let calls = toolCalls(fromJSON: tj) {
+                    for call in calls {
+                        newRows.append(ChatRow(id: call.id, role: "toolcall", text: call.command))
+                        toolCards[call.id] = ToolCardState(
+                            id: call.id, command: call.command, isRunning: false, exitCode: nil
+                        )
+                    }
+                }
+                if m.role == "user" || m.role == "assistant", !m.content.isEmpty {
+                    newRows.append(ChatRow(id: m.id, role: m.role, text: m.content))
+                }
+                if m.role == "tool" {
+                    // Tool result text is visible inside its card; skip row.
+                    continue
+                }
             }
+            rows = newRows
+        }
+    }
+
+    private struct ParsedToolCall {
+        let id: String
+        let command: String
+    }
+
+    private func toolCalls(fromJSON json: String) -> [ParsedToolCall] {
+        guard let data = json.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        else { return [] }
+        return arr.compactMap { call in
+            guard let id = call["id"] as? String,
+                  let function = call["function"] as? [String: Any],
+                  let name = function["name"] as? String, name == "run_shell",
+                  let args = function["arguments"] as? String,
+                  let argObj = try? JSONSerialization.jsonObject(with: Data(args.utf8))
+                  as? [String: Any],
+                  let command = argObj["command"] as? String
+            else { return nil }
+            return ParsedToolCall(id: id, command: command)
         }
     }
 
@@ -76,6 +145,11 @@ final class ChatViewModel: ObservableObject {
         errorText = nil
         isGenerating = false
         sidebarOpen = false
+        toolCards = [:]
+        toolQueue = []
+        toolResults = []
+        toolRounds = 0
+        toolAwaitingApproval = nil
     }
 
     // MARK: - conversation management (M2)
@@ -120,7 +194,9 @@ final class ChatViewModel: ObservableObject {
         Task {
             var stash: [(role: String, content: String)] = []
             if let msgs = try? core.getMessages(conversationId: id) {
-                stash = msgs.map { ($0.role, $0.content) }
+                stash = msgs
+                    .filter { $0.role == "user" || $0.role == "assistant" }
+                    .map { ($0.role, $0.content) }
             }
             guard let summary = conversations.first(where: { $0.id == id }) else { return }
             try? core.deleteConversation(id: id)
@@ -154,14 +230,12 @@ final class ChatViewModel: ObservableObject {
         pendingDeletion = nil
         let core = YoaCoreService.shared.core
         Task {
-            if let newID = try? core.createConversation(title: deletion.summary.title),
-               let first = deletion.messages.first {
-                // Recreate in order; appendMessage touches updated_at per row.
-                _ = try? core.appendMessage(
-                    conversationId: newID, role: first.role, content: first.content
-                )
-                for msg in deletion.messages.dropFirst() {
-                    _ = try? core.appendMessage(conversationId: newID, role: msg.role, content: msg.content)
+            if let newID = try? core.createConversation(title: deletion.summary.title) {
+                for msg in deletion.messages {
+                    _ = try? core.appendMessage(
+                        conversationId: newID, role: msg.role,
+                        content: msg.content, toolCallId: nil
+                    )
                 }
                 loadConversations()
             }
@@ -188,14 +262,44 @@ final class ChatViewModel: ObservableObject {
         return out
     }
 
+    /// Ask the model to distill a conversation into memory facts (M4).
+    func summarizeToMemory(_ id: String) {
+        guard let profile = ProfileStore.shared.activeProfile else {
+            errorText = "No provider profile configured."
+            return
+        }
+        let core = YoaCoreService.shared.core
+        Task {
+            guard let summary = try? core.summarizeConversation(
+                profile: ProfileStore.shared.ffiProfile(profile),
+                conversationId: id
+            ) else {
+                errorText = "Summarization failed."
+                return
+            }
+            let facts = summary
+                .split(separator: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { $0.hasPrefix("-") || (!$0.isEmpty && !$0.contains("\n")) }
+            for fact in facts where !fact.isEmpty {
+                let line = fact.hasPrefix("-") ? String(fact.dropFirst()).trimmingCharacters(in: .whitespaces) : fact
+                if !line.isEmpty {
+                    _ = try? core.addMemory(content: line, sourceConversationId: id)
+                }
+            }
+            Haptics.notify(.success)
+        }
+    }
+
+    // MARK: - sending
+
     func send(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isGenerating else { return }
 
         Haptics.impact(.medium)
         rows.append(ChatRow(id: UUID().uuidString, role: "user", text: text))
-        let placeholder = ChatRow(id: "streaming", role: "assistant", text: "", isStreaming: true)
-        rows.append(placeholder)
+        appendStreamPlaceholder()
         isGenerating = true
         errorText = nil
 
@@ -204,21 +308,31 @@ final class ChatViewModel: ObservableObject {
             return
         }
 
-        let callbacks = StreamCallbacksBridge(
+        let callbacks = makeCallbacks()
+        let core = YoaCoreService.shared.core
+        let tools = AppSettings.sandboxToolsEnabled
+        toolRounds = 0
+        streamHandle = core.chatStream(
+            profile: ProfileStore.shared.ffiComposedProfile(profile),
+            conversationId: conversationID,
+            userText: text,
+            toolsEnabled: tools,
+            callbacks: callbacks
+        )
+    }
+
+    private func appendStreamPlaceholder() {
+        rows.append(ChatRow(id: "streaming", role: "assistant", text: "", isStreaming: true))
+    }
+
+    private func makeCallbacks() -> StreamCallbacksBridge {
+        StreamCallbacksBridge(
             onDelta: { [weak self] text in self?.appendDelta(text) },
             onDone: { [weak self] payload in self?.finishStream(payload) },
             onError: { [weak self] message in self?.fail(message) },
             onToolEvent: { [weak self] kind, payload in
                 self?.toolEvent(kind: kind, payload: payload)
             }
-        )
-
-        let core = YoaCoreService.shared.core
-        streamHandle = core.chatStream(
-            profile: ProfileStore.shared.ffiComposedProfile(profile),
-            conversationId: conversationID,
-            userText: text,
-            callbacks: callbacks
         )
     }
 
@@ -227,6 +341,12 @@ final class ChatViewModel: ObservableObject {
             YoaCoreService.shared.core.cancelStream(handleId: handle)
         }
         streamHandle = nil
+        for (id, card) in toolCards where card.isRunning && card.pid != 0 {
+            YOASandbox.killProcess(card.pid)
+            toolCards[id]?.isRunning = false
+        }
+        toolQueue = []
+        toolAwaitingApproval = nil
         isGenerating = false
         Haptics.notify(.warning)
     }
@@ -268,7 +388,7 @@ final class ChatViewModel: ObservableObject {
         let messageID = payload["message_id"] as? String ?? UUID().uuidString
         if let idx = rows.indices.last, rows[idx].isStreaming {
             rows[idx] = ChatRow(id: messageID, role: "assistant", text: content, isStreaming: false)
-        } else {
+        } else if !content.isEmpty {
             rows.append(ChatRow(id: messageID, role: "assistant", text: content))
         }
         // finish haptic, throttled so rapid regenerations don't buzz-spam
@@ -277,6 +397,16 @@ final class ChatViewModel: ObservableObject {
             lastHapticAt = Date()
         }
         loadConversations()
+
+        if payload["finish_reason"] as? String == "tool_calls",
+           let calls = payload["tool_calls"] as? [[String: Any]] {
+            for call in calls {
+                guard let id = call["id"] as? String, toolCards[id] != nil else { continue }
+                toolQueue.append(id)
+            }
+            toolResults = []
+            advanceToolQueue()
+        }
     }
 
     private func fail(_ message: String) {
@@ -291,16 +421,150 @@ final class ChatViewModel: ObservableObject {
     }
 
     private func toolEvent(kind: String, payload: String) {
-        // Tool-call cards arrive in M5; surfaces as a plain row for now.
-        guard let data = payload.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard kind == "requested",
+              let data = payload.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = obj["id"] as? String,
+              let name = obj["name"] as? String
         else { return }
-        let summary = obj["command"] as? String ?? payload
-        rows.append(ChatRow(
-            id: UUID().uuidString,
-            role: "tool",
-            text: "\(kind): \(summary)"
-        ))
+        guard name == "run_shell" else {
+            rows.append(ChatRow(id: id, role: "tool", text: "unsupported tool: \(name)"))
+            return
+        }
+        let command = (obj["arguments"] as? String).flatMap { args -> String? in
+            (try? JSONSerialization.jsonObject(with: Data(args.utf8)) as? [String: Any])?["command"]
+                as? String
+        } ?? ""
+        rows.append(ChatRow(id: id, role: "toolcall", text: id))
+        toolCards[id] = ToolCardState(id: id, command: command)
+    }
+
+    // MARK: - agent loop (M5)
+
+    private func advanceToolQueue() {
+        guard toolAwaitingApproval == nil else { return }
+        guard !toolQueue.isEmpty else {
+            continueConversationWithResults()
+            return
+        }
+        let next = toolQueue.removeFirst()
+        if AppSettings.askBeforeRun {
+            toolAwaitingApproval = ToolApproval(
+                id: next, command: toolCards[next]?.command ?? ""
+            )
+            Haptics.notify(.warning)
+        } else {
+            runToolCard(next)
+        }
+    }
+
+    func approveTool() {
+        guard let approval = toolAwaitingApproval else { return }
+        toolAwaitingApproval = nil
+        runToolCard(approval.id)
+    }
+
+    func denyTool() {
+        guard let approval = toolAwaitingApproval else { return }
+        toolAwaitingApproval = nil
+        var card = toolCards[approval.id] ?? ToolCardState(id: approval.id, command: approval.command)
+        card.isRunning = false
+        card.exitCode = -2
+        card.output = "Denied by user."
+        toolCards[approval.id] = card
+        toolResults.append((approval.id, -2, "User denied the command."))
+        advanceToolQueue()
+    }
+
+    /// Executes one approved run_shell card in the sandbox.
+    func runToolCard(_ id: String) {
+        guard var card = toolCards[id] else {
+            advanceToolQueue()
+            return
+        }
+        guard YOASandbox.state != .disabled else {
+            card.isRunning = false
+            card.exitCode = -1
+            card.output = "Sandbox is disabled in Settings."
+            toolCards[id] = card
+            toolResults.append((id, -1, "Sandbox disabled."))
+            advanceToolQueue()
+            return
+        }
+        Haptics.impact(.light)
+        YOASandbox.boot(progress: nil) { [weak self] error in
+            Task { @MainActor in
+                guard let self else { return }
+                if let error {
+                    self.toolFinished(id: id, exitCode: -1, output: "Boot failed: \(error.localizedDescription)")
+                    return
+                }
+                let pid = YOASandbox.runCommand(
+                    command: card.command,
+                    timeout: 60,
+                    lineHandler: { [weak self] line, isErr in
+                        Task { @MainActor in
+                            guard var c = self?.toolCards[id] else { return }
+                            if !c.output.isEmpty { c.output += "\n" }
+                            c.output += (isErr ? "[stderr] " : "") + line
+                            self?.toolCards[id] = c
+                        }
+                    },
+                    completion: { [weak self] exitCode, cmdError in
+                        Task { @MainActor in
+                            guard let self else { return }
+                            var c = self.toolCards[id] ?? card
+                            c.isRunning = false
+                            if let cmdError, c.output.isEmpty {
+                                c.output = cmdError.localizedDescription
+                            }
+                            self.toolCards[id] = c
+                            self.toolFinished(id: id, exitCode: Int(exitCode), output: c.output)
+                        }
+                    }
+                )
+                card.pid = pid
+                self.toolCards[id] = card
+            }
+        }
+    }
+
+    private func toolFinished(id: String, exitCode: Int, output: String) {
+        Haptics.notify(exitCode == 0 ? .success : .warning)
+        toolResults.append((id, exitCode, output))
+        advanceToolQueue()
+    }
+
+    /// All tool calls of the turn resolved: persist results, stream again.
+    private func continueConversationWithResults() {
+        guard let convID = conversationID else { return }
+        toolRounds += 1
+        guard toolRounds <= maxToolRounds else {
+            errorText = "Stopped after \(maxToolRounds) tool rounds to avoid loops."
+            return
+        }
+        guard let profile = ProfileStore.shared.activeProfile else {
+            fail("No provider profile configured.")
+            return
+        }
+        let core = YoaCoreService.shared.core
+        for result in toolResults {
+            let content = "exit code: \(result.exitCode)\n\n\(result.output)"
+            _ = try? core.appendMessage(
+                conversationId: convID, role: "tool",
+                content: content, toolCallId: result.id
+            )
+        }
+        toolResults = []
+        appendStreamPlaceholder()
+        isGenerating = true
+        errorText = nil
+        streamHandle = core.continueStream(
+            profile: ProfileStore.shared.ffiComposedProfile(profile),
+            conversationId: convID,
+            toolsEnabled: AppSettings.sandboxToolsEnabled,
+            callbacks: makeCallbacks()
+        )
     }
 }
 

@@ -30,6 +30,16 @@ pub struct ChatMessage {
     pub created_at: f64,
 }
 
+/// One long-term memory fact (M4). Injected into the system prompt.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MemoryEntry {
+    pub id: String,
+    pub content: String,
+    pub source_conversation_id: Option<String>,
+    pub created_at: f64,
+    pub updated_at: f64,
+}
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -75,6 +85,13 @@ impl Db {
                 created_at REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
+            CREATE TABLE IF NOT EXISTS memories (
+                id TEXT PRIMARY KEY,
+                content TEXT NOT NULL,
+                source_conversation_id TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
             "#,
         )?;
         Ok(())
@@ -183,6 +200,78 @@ impl Db {
             params![id, pinned as i64],
         )?;
         Ok(())
+    }
+
+    // ---- memory engine (M4) ----
+
+    pub fn add_memory(
+        &self,
+        content: &str,
+        source_conversation_id: Option<&str>,
+    ) -> Result<String, YoaError> {
+        let id = uuid_v4();
+        let now = Self::now();
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO memories (id, content, source_conversation_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![id, content, source_conversation_id, now],
+        )?;
+        Ok(id)
+    }
+
+    pub fn list_memories(&self) -> Result<Vec<MemoryEntry>, YoaError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, content, source_conversation_id, created_at, updated_at
+             FROM memories ORDER BY created_at",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(MemoryEntry {
+                    id: r.get(0)?,
+                    content: r.get(1)?,
+                    source_conversation_id: r.get(2)?,
+                    created_at: r.get(3)?,
+                    updated_at: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn update_memory(&self, id: &str, content: &str) -> Result<(), YoaError> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE memories SET content = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, content, Self::now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_memory(&self, id: &str) -> Result<(), YoaError> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM memories WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Newest-first, capped memory injection block for the system prompt.
+    pub fn memory_prompt_block(&self, cap: usize) -> Result<Option<String>, YoaError> {
+        let entries = self.list_memories()?;
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let mut lines: Vec<String> = entries
+            .iter()
+            .rev()
+            .take(cap)
+            .map(|m| format!("- {}", m.content.replace('\n', " ")))
+            .collect();
+        lines.sort();
+        Ok(Some(format!(
+            "Long-term memory about this user (from earlier chats):\n{}",
+            lines.join("\n")
+        )))
     }
 
     /// Auto-title: after the first assistant reply, derive a short title from
