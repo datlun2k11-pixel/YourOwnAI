@@ -106,18 +106,7 @@ struct ConversationSidebar: View {
             }
             List {
                 ForEach(sections, id: \.label) { section in
-                    Section(header: Text(section.label)
-                        .modifier(SidebarChromeSlide(rowsShown: rowsShown, width: width))) {
-                        ForEach(section.items) { conversation in
-                            row(conversation)
-                                .modifier(SidebarRowSlide(
-                                    index: rowIndex[conversation.id] ?? 0,
-                                    rowsShown: rowsShown,
-                                    width: width,
-                                    interactive: rowsInteractive
-                                ))
-                        }
-                    }
+                    sidebarSection(section, width: width)
                 }
             }
             .listStyle(.plain)
@@ -148,6 +137,32 @@ struct ConversationSidebar: View {
             }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
+    }
+
+    private func sidebarSection(
+        _ section: (label: String, items: [SidebarConversation]),
+        width: CGFloat
+    ) -> some View {
+        Section(header: sectionHeader(section.label, width: width)) {
+            ForEach(section.items) { conversation in
+                animatedRow(conversation, width: width)
+            }
+        }
+    }
+
+    private func sectionHeader(_ label: String, width: CGFloat) -> some View {
+        Text(label)
+            .modifier(SidebarChromeSlide(rowsShown: rowsShown, width: width))
+    }
+
+    private func animatedRow(_ conversation: SidebarConversation, width: CGFloat) -> some View {
+        row(conversation)
+            .modifier(SidebarRowSlide(
+                index: rowIndex[conversation.id] ?? 0,
+                rowsShown: rowsShown,
+                width: width,
+                interactive: rowsInteractive
+            ))
     }
 
     /// Flip rowsShown with per-row delay curves; hard-disable hit testing

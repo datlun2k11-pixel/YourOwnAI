@@ -106,7 +106,17 @@ struct PressStyle: ButtonStyle {
 struct SettingsSection<Content: View>: View {
     var title: String? = nil
     var footer: String? = nil
-    @ViewBuilder var content: () -> Content
+    var content: Content
+
+    init(
+        title: String? = nil,
+        footer: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.title = title
+        self.footer = footer
+        self.content = content()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
