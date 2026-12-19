@@ -3,10 +3,12 @@
 # submodule (xcode-meson.sh assumes it lives in the iSH repo itself).
 set -e
 
-# iSH links with -fuse-ld=lld (brew llvm); make Homebrew's LLVM visible.
+# The vDSO builds a Linux ELF with -fuse-ld=lld: expose Homebrew's lld.
+# Append (never prepend) — meson must still pick Apple's clang, which knows
+# the iOS SDK; brew clang does not.
 for P in /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin; do
   if [ -d "$P" ]; then
-    export PATH="$P:$PATH"
+    export PATH="$PATH:$P"
     break
   fi
 done
