@@ -69,8 +69,10 @@ struct SandboxTestView: View {
 }
 
 private extension Notification.Name {
+    // NSString constants ending in "Notification" import as
+    // NSNotification.Name directly (clang importer).
     static var YOASandboxCommandDidOutput: Notification.Name {
-        Notification.Name(YOASandboxCommandDidOutputNotification)
+        YOASandboxCommandDidOutputNotification
     }
 }
 

@@ -28,7 +28,7 @@ final class ChatViewModel: ObservableObject {
     private var lastHapticAt = Date.distantPast
 
     var conversationTitle: String {
-        nil // resolved by the sidebar in M2; the nav title falls back to "Chat"
+        "Chat" // resolved by the sidebar in M2
     }
 
     func load(conversationID: String?) {

@@ -43,7 +43,7 @@ struct SettingsView: View {
                 }
 
                 Section("About") {
-                    LabeledContent("Core", value: coreVersion())
+                    LabeledContent("Core", value: YoaCoreService.shared.core.coreVersion())
                     LabeledContent("Version", value: appVersion)
                     LabeledContent("License", value: "GPL-3.0")
                     NavigationLink("Sandbox diagnostics") {
