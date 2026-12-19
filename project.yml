@@ -80,8 +80,8 @@ targets:
         buildPhase: resources
     dependencies:
       - package: MarkdownUI
-      - framework: CoreLocation.framework
-      - framework: SystemConfiguration.framework
+      - sdk: CoreLocation.framework
+      - sdk: SystemConfiguration.framework
       - sdk: libbz2.tbd
       - sdk: libiconv.tbd
       - sdk: libresolv.tbd
