@@ -291,6 +291,8 @@ async fn run_continue(
 }
 
 /// Streams one assistant turn for an existing conversation and persists it.
+/// Memory facts are composed into the system prompt by Swift (so the toggle
+/// is instant and needs no Rust round-trip).
 async fn stream_assistant(
     db: &Db,
     profile: &ProviderProfile,
@@ -299,22 +301,10 @@ async fn stream_assistant(
     options: TurnOptions,
     callbacks: &dyn StreamCallbacks,
 ) -> Result<String, YoaError> {
-    // Inject memory facts into the system prompt (M4).
-    let mut effective = profile.clone();
-    if let Some(memory_block) = db.memory_prompt_block(20)? {
-        let combined = match &effective.system_prompt {
-            Some(existing) if !existing.trim().is_empty() => {
-                format!("{existing}\n\n{memory_block}")
-            }
-            _ => memory_block,
-        };
-        effective.system_prompt = Some(combined);
-    }
-
     let mut content = String::new();
     let mut tool_calls = Vec::new();
     client::stream_chat(
-        &effective,
+        profile,
         history,
         &mut content,
         &mut tool_calls,

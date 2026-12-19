@@ -91,6 +91,15 @@ final class ProfileStore: ObservableObject {
         KeychainStore.key(for: profile.id) ?? ""
     }
 
+    /// Removes every conversation (Data → Delete all chats).
+    func deleteAllConversations() {
+        let core = YoaCoreService.shared.core
+        guard let all = try? core.listConversations() else { return }
+        for c in all {
+            try? core.deleteConversation(id: c.id)
+        }
+    }
+
     /// Convert to the UniFFI record, injecting the Keychain key.
     func ffiProfile(_ profile: YoaProfile) -> ProviderProfile {
         ProviderProfile(
@@ -107,12 +116,27 @@ final class ProfileStore: ObservableObject {
         )
     }
 
-    /// ffi profile with the active persona's instructions composed in.
+    /// ffi profile with the active persona's instructions and (when enabled)
+    /// memory facts composed into the system prompt.
     func ffiComposedProfile(_ profile: YoaProfile) -> ProviderProfile {
         var p = ffiProfile(profile)
-        p.systemPrompt = PersonaStore.composeSystemPrompt(
+        var parts: [String] = []
+        if let composed = PersonaStore.composeSystemPrompt(
             profile: profile, persona: PersonaStore.shared.activePersona
-        )
+        ) {
+            parts.append(composed)
+        }
+        if AppSettings.memoryEnabled,
+           let memories = try? YoaCoreService.shared.core.listMemories() as? [MemoryEntry],
+           !memories.isEmpty {
+            let facts = memories.suffix(20)
+                .map { "- " + $0.content.replacingOccurrences(of: "\n", with: " ") }
+                .joined(separator: "\n")
+            parts.append("Long-term memory about this user (from earlier chats):\n\(facts)")
+        }
+        if !parts.isEmpty {
+            p.systemPrompt = parts.joined(separator: "\n\n")
+        }
         return p
     }
 
