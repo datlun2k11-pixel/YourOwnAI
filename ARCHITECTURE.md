@@ -131,10 +131,10 @@ Documents/
 Keychain                API keys per provider profile (never anywhere else)
 ```
 
-## 6. CI (GitHub Actions, `macos-15`)
+## 6. CI (GitHub Actions, `macos-26`)
 
 - **checks**: `cargo fmt --check`, `cargo clippy`, `cargo test` (Rust, no Xcode needed).
-- **ios-build**: brew (xcodegen, meson, ninja) + rustup targets → `scripts/build-rust.sh` → `xcodegen generate` → `xcodebuild build` for simulator **and** unsigned iphoneos → `xcodebuild test` (unit tests on simulator).
+- **ios-build**: brew (xcodegen, meson, ninja, llvm+lld) + rustup target aarch64-apple-ios → `scripts/build-rust.sh` → `scripts/build-libarchive.sh iphoneos` (prebuilt outside xcodebuild — a nested xcodebuild inside a script phase crashes the build service) → `xcodegen generate` → unsigned iphoneos build → packaged as an unsigned IPA **artifact on every push** (test on-device via Sideloadly).
 - **release** (tags `v*`): unsigned archive → `Payload/YourOwnAI.app` → `YourOwnAI.ipa` → attached to a GitHub Release. Entitlements: none (maximum re-sign compatibility for Sideloadly/AltStore/SideStore/TrollStore/ESign).
 
 ## 7. Risks & mitigations

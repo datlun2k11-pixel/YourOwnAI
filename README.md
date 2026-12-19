@@ -55,10 +55,11 @@ Prereqs: macOS with Xcode 15+, [Homebrew](https://brew.sh), Rust (1.80+).
 git clone --recurse-submodules https://github.com/datlun2k11-pixel/YourOwnAI.git
 cd YourOwnAI
 
-brew install xcodegen meson ninja
+brew install xcodegen meson ninja llvm lld
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
-./scripts/build-rust.sh     # builds YoaCore + UniFFI Swift bindings
+./scripts/build-rust.sh          # builds YoaCore + UniFFI Swift bindings
+./scripts/build-libarchive.sh all # prebuilds libarchive (required before xcodegen)
 xcodegen generate           # creates YourOwnAI.xcodeproj
 open YourOwnAI.xcodeproj    # Cmd+R in Xcode
 ```
