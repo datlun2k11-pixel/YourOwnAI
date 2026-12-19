@@ -3,12 +3,16 @@
 use yoa_core::storage::Db;
 
 fn temp_db() -> Db {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let path = std::env::temp_dir().join(format!(
-        "yoa-test-{}-{}.sqlite3",
+        "yoa-test-{}-{}-{}.sqlite3",
         std::process::id(),
+        n,
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
+            .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
     Db::open(path.to_str().unwrap()).unwrap()
