@@ -36,6 +36,9 @@ targets:
         buildPhase: resources
       - path: ish/app/terminal/term.css
         buildPhase: resources
+      # Full GPL-3.0 text shown in Settings → About → License
+      - path: LICENSE
+        buildPhase: resources
       # Rust UniFFI generated bindings (produced by scripts/build-rust.sh)
       - path: ios/Generated/Swift
         optional: true
