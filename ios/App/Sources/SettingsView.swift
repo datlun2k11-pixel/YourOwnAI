@@ -1,129 +1,249 @@
-// Settings — provider profiles, model parameters, connection test.
-// iOS-Settings-style grouped form; grows with each milestone.
+// SettingsView — DeepSeek-style settings container presented as a
+// full-height sheet over the chat (which scales down behind it on iOS 16.4+).
 
 import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject private var store = ProfileStore.shared
+    @ObservedObject private var personas = PersonaStore.shared
+    @ObservedObject private var appearance = AppearanceStore.shared
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmDeleteAllStep = false
+    @State private var confirmDeleteAllFinal = false
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    ForEach(store.profiles) { profile in
-                        NavigationLink {
-                            ProfileEditView(profile: profile)
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(profile.name)
-                                        .font(.body)
-                                    Text(profile.model)
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if profile.id == store.activeProfileID {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(.tint)
-                                }
-                            }
-                        }
-                    }
-                    .onDelete { indexSet in
-                        for idx in indexSet {
-                            store.delete(store.profiles[idx])
-                        }
-                    }
-                } header: {
-                    Text("Provider")
-                } footer: {
-                    Text("API keys are stored in the iOS Keychain and never leave this device.")
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.sectionSpacing) {
+                    providerSection
+                    aiSection
+                    sandboxSection
+                    appearanceSection
+                    dataSection
+                    aboutSection
                 }
-
-                Section("Behavior") {
-                    NavigationLink {
-                        PersonaListView()
-                    } label: {
-                        HStack {
-                            Image(systemName: PersonaStore.shared.activePersona?.icon ?? "sparkles")
-                                .foregroundStyle(.tint)
-                            Text("Persona")
-                            Spacer()
-                            Text(PersonaStore.shared.activePersona?.name ?? "Default")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    DisclosureGroup("Custom instructions") {
-                        TextEditor(text: Binding(
-                            get: { store.activeProfile?.systemPrompt ?? "" },
-                            set: { newValue in
-                                if var active = store.activeProfile {
-                                    active.systemPrompt = newValue.isEmpty ? nil : newValue
-                                    store.save(active, apiKey: nil)
-                                }
-                            }
-                        ))
-                        .frame(minHeight: 120)
-                        Text("Applied to every chat with this provider. The active persona's instructions are appended.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Section("Sandbox & tools") {
-                    Toggle(isOn: Binding(
-                        get: { AppSettings.sandboxToolsEnabled },
-                        set: { AppSettings.sandboxToolsEnabled = $0 }
-                    )) {
-                        Label("Allow run_shell tool", systemImage: "terminal")
-                    }
-                    Toggle(isOn: Binding(
-                        get: { AppSettings.askBeforeRun },
-                        set: { AppSettings.askBeforeRun = $0 }
-                    )) {
-                        Label("Ask before running", systemImage: "hand.raised")
-                    }
-                    NavigationLink {
-                        TerminalScreen()
-                    } label: {
-                        Label("Terminal", systemImage: "chevron.left.forwardslash.chevron.right")
-                    }
-                }
-
-                Section("Memory") {
-                    NavigationLink {
-                        MemoryView()
-                    } label: {
-                        Label("Memory facts", systemImage: "brain.head.profile")
-                    }
-                }
-
-                Section("About") {
-                    LabeledContent("Core", value: YoaCoreService.shared.core.coreVersion())
-                    LabeledContent("Version", value: appVersion)
-                    LabeledContent("License", value: "GPL-3.0")
-                }
+                .padding(.vertical, 8)
             }
-            .navigationTitle("Settings")
+            .background(DS.pageBackground)
+            .scrollDismissesKeyboard(.immediately)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
+                ToolbarItem(placement: .principal) {
+                    Text("Settings")
+                        .font(.system(size: 17, weight: .semibold))
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        store.save(.makeDefault(), apiKey: nil)
+                        Haptics.impact(.light)
+                        dismiss()
                     } label: {
-                        Image(systemName: "plus")
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 36, height: 36)
+                            .background(.thinMaterial, in: Circle())
                     }
+                    .accessibilityLabel("Close")
                 }
             }
         }
     }
 
-    private var appVersion: String {
+    // MARK: - sections
+
+    private var providerSection: some View {
+        SettingsSection(title: "Provider") {
+            SettingsRow(
+                icon: "square.stack.3d.up",
+                title: "Providers",
+                value: store.activeProfile?.name,
+                kind: .push { ProvidersListView() }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "slider.horizontal.3",
+                title: "Model & parameters",
+                value: store.activeProfile?.model,
+                kind: .push { ProviderParametersView() }
+            )
+        } footer: {
+            "API keys are stored in the iOS Keychain and never leave this device."
+        }
+    }
+
+    private var aiSection: some View {
+        SettingsSection(title: "AI") {
+            SettingsRow(
+                icon: "text.bubble",
+                title: "Custom instructions",
+                kind: .push { InstructionsView() }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "brain.head.profile",
+                title: "Memory",
+                value: AppSettings.memoryEnabled ? "On" : "Off",
+                kind: .push { MemoryView() }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "person.2",
+                title: "Persona",
+                value: personas.activePersona?.name ?? "Default",
+                kind: .push { PersonaListView() }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "server.rack",
+                title: "MCP servers",
+                value: "Coming soon",
+                kind: .info
+            )
+        }
+    }
+
+    private var sandboxSection: some View {
+        SettingsSection(title: "Sandbox") {
+            SettingsRow(
+                icon: "terminal",
+                title: "AI shell access",
+                kind: .toggle(Binding(
+                    get: { AppSettings.sandboxToolsEnabled },
+                    set: { AppSettings.sandboxToolsEnabled = $0 }
+                ))
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "hand.raised",
+                title: "Ask before running commands",
+                kind: .toggle(Binding(
+                    get: { AppSettings.askBeforeRun },
+                    set: { AppSettings.askBeforeRun = $0 }
+                ))
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "chevron.left.forwardslash.chevron.right",
+                title: "Terminal",
+                kind: .push { TerminalScreen() }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "stethoscope",
+                title: "Sandbox diagnostics",
+                kind: .push { DiagnosticsView() }
+            )
+        } footer: {
+            "The sandbox runs a real Alpine Linux guest. AI-run commands respect the two toggles above."
+        }
+    }
+
+    private var appearanceSection: some View {
+        SettingsSection(title: "App") {
+            SettingsRow(
+                icon: "paintbrush",
+                title: "Appearance",
+                value: appearance.scheme.rawValue.capitalized,
+                kind: .menu(AnyView(appearanceMenu))
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "swatchpalette",
+                title: "Accent color",
+                value: appearance.accentName,
+                kind: .push { AccentColorView() }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "textformat.size",
+                title: "Font size",
+                value: AppearanceStore.typeSizes[appearance.fontCapIndex]
+                    .description.capitalized,
+                kind: .push { FontSizeView() }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "iphone.radiowaves.left.and.right",
+                title: "Haptics & animations",
+                kind: .push { HapticsMotionView() }
+            )
+        }
+    }
+
+    private var appearanceMenu: some View {
+        ForEach(AppearanceStore.Scheme.allCases, id: \.self) { scheme in
+            Button {
+                appearance.scheme = scheme
+                Haptics.selection()
+            } label: {
+                if appearance.scheme == scheme {
+                    Label(scheme.rawValue.capitalized, systemImage: "checkmark")
+                } else {
+                    Text(scheme.rawValue.capitalized)
+                }
+            }
+        }
+    }
+
+    private var dataSection: some View {
+        SettingsSection(title: "Data") {
+            SettingsRow(
+                icon: "square.and.arrow.up",
+                title: "Export chats",
+                kind: .push { DataView() }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "trash",
+                title: "Delete all chats",
+                kind: .destructive { confirmDeleteAllStep = true }
+            )
+        }
+        .alert("Delete all chats?", isPresented: $confirmDeleteAllStep) {
+            Button("Continue", role: .destructive) { confirmDeleteAllFinal = true }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Really delete everything? This cannot be undone.", isPresented: $confirmDeleteAllFinal) {
+            Button("Delete all", role: .destructive) {
+                ProfileStore.shared.deleteAllConversations()
+                Haptics.notify(.warning)
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var aboutSection: some View {
+        SettingsSection(title: "About") {
+            SettingsRow(
+                icon: "info.circle",
+                title: "Version",
+                value: Self.appVersion,
+                kind: .info
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "doc.plaintext",
+                title: "License",
+                value: "GPL-3.0",
+                kind: .push { LicenseView() }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "chevron.left.forwardslash.chevron.right",
+                title: "Source code",
+                value: "GitHub",
+                kind: .push { SourceCodeView() }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "heart",
+                title: "Open-source credits",
+                kind: .push { CreditsView() }
+            )
+        }
+    }
+
+    static var appVersion: String {
         let info = Bundle.main.infoDictionary
         let v = info?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         let b = info?["CFBundleVersion"] as? String ?? "1"
@@ -131,219 +251,37 @@ struct SettingsView: View {
     }
 }
 
-struct ProfileEditView: View {
-    @ObservedObject private var store = ProfileStore.shared
-    @Environment(\.dismiss) private var dismiss
-
-    @State var profile: YoaProfile
-    @State private var apiKey = ""
-    @State private var models: [String] = []
-    @State private var showKey = false
-    @State private var testState: TestState = .idle
-    @State private var fetchState: TestState = .idle
-    @State private var isWorking = false
-
-    enum TestState: Equatable {
-        case idle, working, ok(String), failed(String)
-    }
+/// Opens the repo in Safari (no external package needed).
+struct SourceCodeView: View {
+    private let url = URL(string: "https://github.com/datlun2k11-pixel/YourOwnAI")!
 
     var body: some View {
-        Form {
-            Section("Profile") {
-                TextField("Name", text: $profile.name)
-                TextField("Base URL", text: $profile.baseURL)
-                    .keyboardType(.URL)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                HStack {
-                    Group {
-                        if showKey {
-                            TextField("API Key", text: $apiKey)
-                        } else {
-                            SecureField("API Key", text: $apiKey)
-                        }
-                    }
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    Button {
-                        showKey.toggle()
-                    } label: {
-                        Image(systemName: showKey ? "eye.slash" : "eye")
-                    }
-                    .buttonStyle(.plain)
-                }
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.tint)
+                Text("YourOwnAI is developed in the open.")
+                    .font(.body)
+                    .multilineTextAlignment(.center)
+                Link("Open github.com/datlun2k11-pixel/YourOwnAI", destination: url)
+                    .font(.body.weight(.semibold))
             }
-
-            Section {
-                TextField("Model name", text: $profile.model)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                if !models.isEmpty {
-                    Picker("Known models", selection: $profile.model) {
-                        ForEach(models, id: \.self) { Text($0) }
-                    }
-                }
-                Button {
-                    fetchModels()
-                } label: {
-                    HStack {
-                        Label("Fetch /models", systemImage: "arrow.down.circle")
-                        Spacer()
-                        statusIcon(fetchState)
-                    }
-                }
-                .disabled(isWorking)
-            } header: {
-                Text("Model")
-            } footer: {
-                Text("Type a model name manually, or fetch the list from the provider.")
-            }
-
-            Section("Parameters") {
-                VStack(alignment: .leading) {
-                    LabeledContent("Temperature", value: String(format: "%.2f", profile.temperature))
-                    Slider(value: $profile.temperature, in: 0...2, step: 0.05)
-                }
-                Toggle("Streaming", isOn: $profile.stream)
-                OptionalNumberField(title: "Top P", value: $profile.topP)
-                OptionalIntField(title: "Max tokens", value: $profile.maxTokens)
-                TextField("System prompt (optional)", text: Binding(
-                    get: { profile.systemPrompt ?? "" },
-                    set: { profile.systemPrompt = $0.isEmpty ? nil : $0 }
-                ), axis: .vertical)
-                    .lineLimit(3...8)
-            }
-
-            Section {
-                Button {
-                    testConnection()
-                } label: {
-                    HStack {
-                        Label("Test connection", systemImage: "bolt.horizontal.circle")
-                        Spacer()
-                        statusIcon(testState)
-                    }
-                }
-                .disabled(isWorking || profile.baseURL.isEmpty || profile.model.isEmpty)
-            } footer: {
-                switch testState {
-                case .ok(let msg): Text(msg).foregroundStyle(.green)
-                case .failed(let msg): Text(msg).foregroundStyle(.red)
-                default: Text("Sends a GET /models request with your key.")
-                }
-            }
-
-            if let existing = store.profiles.first(where: { $0.id == profile.id }) {
-                Section {
-                    Button("Delete profile", role: .destructive) {
-                        store.delete(existing)
-                        dismiss()
-                    }
-                }
-            }
+            .padding(24)
+            .frame(maxWidth: .infinity)
         }
-        .navigationTitle(profile.name.isEmpty ? "Profile" : profile.name)
+        .background(DS.pageBackground)
+        .navigationTitle("Source code")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            if apiKey.isEmpty, let existing = store.profiles.first(where: { $0.id == profile.id }) {
-                apiKey = store.apiKey(for: existing)
-            }
-        }
-        .onDisappear {
-            store.save(profile, apiKey: nil) // key saved explicitly below
-        }
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Save") {
-                    store.save(profile, apiKey: apiKey)
-                    dismiss()
-                }
-                .disabled(profile.name.isEmpty || profile.baseURL.isEmpty || profile.model.isEmpty)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func statusIcon(_ state: TestState) -> some View {
-        switch state {
-        case .idle: EmptyView()
-        case .working: ProgressView()
-        case .ok: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
-        }
-    }
-
-    private func fetchModels() {
-        persistLatest()
-        fetchState = .working
-        isWorking = true
-        let profile = store.ffiProfile(profile)
-        Task {
-            defer { isWorking = false }
-            do {
-                let list = try YoaCoreService.shared.core.fetchModels(profile: profile)
-                models = list
-                fetchState = list.isEmpty ? .failed("No models in response") : .ok("\(list.count) models")
-            } catch {
-                fetchState = .failed(error.localizedDescription)
-            }
-        }
-    }
-
-    private func testConnection() {
-        persistLatest()
-        testState = .working
-        isWorking = true
-        let profile = store.ffiProfile(profile)
-        Task {
-            defer { isWorking = false }
-            do {
-                let list = try YoaCoreService.shared.core.fetchModels(profile: profile)
-                testState = .ok("Connected — \(list.count) models available")
-            } catch {
-                testState = .failed(error.localizedDescription)
-            }
-        }
-    }
-
-    /// Push current field values into the store without dismissing, so the
-    /// Rust calls use exactly what's on screen.
-    private func persistLatest() {
-        store.save(profile, apiKey: apiKey)
     }
 }
 
-/// Optional numeric parameter with an empty-means-unset affordance.
-struct OptionalNumberField: View {
-    let title: String
-    @Binding var value: Double?
-    @State private var text = ""
-
-    var body: some View {
-        TextField(title, text: $text)
-            .keyboardType(.decimalPad)
-            .onAppear { text = value.map { String($0) } ?? "" }
-            .onChange(of: text) { new in
-                value = Double(new.replacingOccurrences(of: ",", with: "."))
-            }
-    }
+#Preview("Root") {
+    SettingsView()
 }
 
-struct OptionalIntField: View {
-    let title: String
-    @Binding var value: Int?
-    @State private var text = ""
-
-    var body: some View {
-        TextField(title, text: $text)
-            .keyboardType(.numberPad)
-            .onAppear { text = value.map { String($0) } ?? "" }
-            .onChange(of: text) { new in
-                value = Int(new.filter { $0.isNumber })
-            }
-    }
-}
-
-#Preview {
-    NavigationStack { SettingsView() }
+#Preview("Root — XL type, dark") {
+    SettingsView()
+        .preferredColorScheme(.dark)
+        .dynamicTypeSize(.accessibility1)
 }

@@ -5,6 +5,7 @@ import SwiftUI
 
 struct RootView: View {
     @StateObject private var model = ChatViewModel()
+    @ObservedObject private var appearance = AppearanceStore.shared
 
     var body: some View {
         ZStack {
@@ -17,6 +18,9 @@ struct RootView: View {
             }
             undoToast
         }
+        .preferredColorScheme(appearance.scheme.colorScheme)
+        .tint(appearance.accentColor)
+        .dynamicTypeSize(...appearance.maxDynamicTypeSize)
         .onAppear { model.loadConversations() }
         .alert(
             "Run command?",

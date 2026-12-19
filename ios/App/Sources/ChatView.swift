@@ -7,6 +7,7 @@ struct ChatView: View {
     @ObservedObject var model: ChatViewModel
     @ObservedObject private var store = ProfileStore.shared
     @State private var draft = ""
+    @State private var showSettings = false
     @FocusState private var inputFocused: Bool
 
     var body: some View {
@@ -14,6 +15,16 @@ struct ChatView: View {
             messageList
             errorBanner
             inputBar
+        }
+        .scaleEffect(showSettings ? 0.94 : 1)
+        .clipShape(RoundedRectangle(cornerRadius: showSettings ? 24 : 0))
+        .offset(y: showSettings ? -8 : 0)
+        .animation(Motion.spring(response: 0.35, damping: 0.85), value: showSettings)
+        .sheet(isPresented: $showSettings) {
+            SettingsView()
+                .settingsSheetChrome()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
         }
         .navigationTitle(navTitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -29,8 +40,9 @@ struct ChatView: View {
                 .accessibilityLabel("Conversations")
             }
             ToolbarItem(placement: .topBarLeading) {
-                NavigationLink {
-                    SettingsView()
+                Button {
+                    Haptics.impact(.light)
+                    showSettings = true
                 } label: {
                     Image(systemName: "gearshape")
                 }
