@@ -33,6 +33,8 @@ jobs:
         run: ./scripts/build-rust.sh
         env:
           RUST_PROFILE: release
+      - name: Build libarchive (device SDK)
+        run: ./scripts/build-libarchive.sh iphoneos
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Archive (unsigned)

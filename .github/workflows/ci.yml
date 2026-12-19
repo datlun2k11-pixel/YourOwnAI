@@ -56,6 +56,8 @@ jobs:
         run: ./scripts/build-rust.sh
         env:
           RUST_PROFILE: release
+      - name: Build libarchive (both SDKs)
+        run: ./scripts/build-libarchive.sh all
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Show destinations

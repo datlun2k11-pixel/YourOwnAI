@@ -100,8 +100,8 @@ targets:
         MESON_BUILD_DIR: "$(BUILT_PRODUCTS_DIR)/meson"
         NINJA_TARGETS: "libish.a libish_emu.a libfakefs.a"
         HEADER_SEARCH_PATHS: "$(SRCROOT)/ish $(SRCROOT)/ish/deps/libarchive/libarchive $(SRCROOT)/ios/Generated/Swift"
-        LIBRARY_SEARCH_PATHS: "$(BUILT_PRODUCTS_DIR)/meson $(BUILT_PRODUCTS_DIR)/libarchive $(SRCROOT)/ios/Generated/rust/$(PLATFORM_NAME)"
-        OTHER_LDFLAGS: "-ObjC $(BUILT_PRODUCTS_DIR)/meson/libish.a $(BUILT_PRODUCTS_DIR)/meson/libish_emu.a $(BUILT_PRODUCTS_DIR)/meson/libfakefs.a $(BUILT_PRODUCTS_DIR)/libarchive/libarchive.a -lyoa_core"
+        LIBRARY_SEARCH_PATHS: "$(BUILT_PRODUCTS_DIR)/meson $(SRCROOT)/build/libarchive/$(PLATFORM_NAME) $(SRCROOT)/ios/Generated/rust/$(PLATFORM_NAME)"
+        OTHER_LDFLAGS: "-ObjC $(BUILT_PRODUCTS_DIR)/meson/libish.a $(BUILT_PRODUCTS_DIR)/meson/libish_emu.a $(BUILT_PRODUCTS_DIR)/meson/libfakefs.a -larchive -lyoa_core"
     configs:
       Debug:
         base:
@@ -110,22 +110,10 @@ targets:
         base:
           GCC_PREPROCESSOR_DEFINITIONS: "GUEST_ARM64=1"
     preBuildScripts:
-      # 1. Build libarchive static library (used by iSH's fakefs import/export).
-      - name: Build libarchive
-        alwaysOutOfDate: true
-        script: |
-          set -e
-          LIBARCHIVE_PROJ="$SRCROOT/ish/deps/libarchive.xcodeproj"
-          OUT_DIR="$BUILT_PRODUCTS_DIR/libarchive"
-          mkdir -p "$OUT_DIR"
-          if [ ! -f "$OUT_DIR/libarchive.a" ]; then
-            xcodebuild -project "$LIBARCHIVE_PROJ" -target libarchive \
-              -configuration Release -sdk "$PLATFORM_NAME" \
-              ARCHS="$ARCHS" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
-              SYMROOT="$OUT_DIR/sym" OBJROOT="$OUT_DIR/obj" build
-            find "$OUT_DIR/sym" -name "libarchive.a" -exec cp {} "$OUT_DIR/libarchive.a" \;
-          fi
-      # 2. Build the iSH engine with meson/ninja (mirrors iSH-ARM64's build phase).
+      # libarchive is prebuilt by scripts/build-libarchive.sh (CI step or
+      # documented local step) — a nested xcodebuild from a script phase
+      # crashes the build system service. See ARCHITECTURE.md 2.3.
+      # Build the iSH engine with meson/ninja (mirrors iSH-ARM64's build phase).
       - name: Build iSH (meson)
         alwaysOutOfDate: true
         script: |
@@ -133,7 +121,7 @@ targets:
           "$SRCROOT/ish/app/xcode-meson.sh"
           cd "$MESON_BUILD_DIR"
           "$SRCROOT/ish/app/xcode-ninja.sh" $NINJA_TARGETS
-      # 3. Bundle the Alpine 3.21 aarch64 rootfs (same source as iSH-ARM64).
+      # Bundle the Alpine 3.21 aarch64 rootfs (same source as iSH-ARM64).
       - name: Download Rootfs
         script: |
           set -e
@@ -143,7 +131,7 @@ targets:
           fi
         outputFiles:
           - "$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/root.tar.gz"
-      # 4. APK repositories file for the guest package manager.
+      # APK repositories file for the guest package manager.
       - name: Generate APK Repositories
         script: |
           set -e
