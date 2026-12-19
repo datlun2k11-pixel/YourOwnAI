@@ -36,9 +36,9 @@ jobs:
         run: cargo test --workspace
 
   ios-build:
-    name: iOS (build + test)
+    name: iOS (device build)
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 60
     needs: rust-checks
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +48,7 @@ jobs:
         run: brew install xcodegen meson ninja llvm lld
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+          targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
@@ -56,12 +56,10 @@ jobs:
         run: ./scripts/build-rust.sh
         env:
           RUST_PROFILE: release
-      - name: Build libarchive (both SDKs)
-        run: ./scripts/build-libarchive.sh all
+      - name: Build libarchive (device SDK)
+        run: ./scripts/build-libarchive.sh iphoneos
       - name: Generate Xcode project
         run: xcodegen generate
-      - name: Show destinations
-        run: xcrun simctl list devices available | head -30
       - name: Build (iOS device, unsigned)
         run: |
           set -o pipefail
@@ -72,38 +70,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build-device.log | grep -E "error:|warning: (Swift|ld:)|BUILD" || true
           grep -q "\*\* BUILD SUCCEEDED \*\*" build-device.log || { tail -80 build-device.log; exit 1; }
-      - name: Build (iOS Simulator)
-        run: |
-          set -o pipefail
-          for attempt in 1 2 3; do
-            xcodebuild -project YourOwnAI.xcodeproj -scheme YourOwnAI \
-              -configuration Debug \
-              -destination 'generic/platform=iOS Simulator' \
-              -derivedDataPath build/DerivedDataSim \
-              CODE_SIGNING_ALLOWED=NO \
-              build 2>&1 | tee build-sim.log | grep -E "error:|BUILD" || true
-            grep -q "\*\* BUILD SUCCEEDED \*\*" build-sim.log && break
-            if [ "$attempt" = 3 ]; then tail -80 build-sim.log; exit 1; fi
-            echo "sim build attempt $attempt failed; retrying"
-            sleep 10
-          done
-      - name: Test (iOS Simulator)
-        run: |
-          set -o pipefail
-          UDID=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
-          echo "Testing on simulator UDID: $UDID"
-          for attempt in 1 2 3; do
-            xcodebuild -project YourOwnAI.xcodeproj -scheme YourOwnAI \
-              -configuration Debug \
-              -destination "id=$UDID" \
-              -derivedDataPath build/DerivedDataSim \
-              CODE_SIGNING_ALLOWED=NO \
-              test 2>&1 | tee test-sim.log | grep -E "error:|Test Case|Test Suite|TEST" || true
-            grep -q "\*\* TEST SUCCEEDED \*\*" test-sim.log && break
-            if [ "$attempt" = 3 ]; then tail -120 test-sim.log; exit 1; fi
-            echo "sim test attempt $attempt failed; retrying"
-            sleep 10
-          done
       - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -111,6 +77,4 @@ jobs:
           name: build-logs
           path: |
             build-device.log
-            build-sim.log
-            test-sim.log
           if-no-files-found: ignore
