@@ -28,6 +28,14 @@ targets:
       - path: ios/App/Assets.xcassets
       # ObjC sandbox bridge (YOASandbox.h/m) + bridging header dir
       - path: ios/YOAKit
+      # iSH web terminal assets (term.html loads them from the bundle root;
+      # missing them crashes Terminal.webView with "not a file URL" on boot)
+      - path: ish/app/terminal/term.html
+        buildPhase: resources
+      - path: ish/app/terminal/term.js
+        buildPhase: resources
+      - path: ish/app/terminal/term.css
+        buildPhase: resources
       # Rust UniFFI generated bindings (produced by scripts/build-rust.sh)
       - path: ios/Generated/Swift
         optional: true
