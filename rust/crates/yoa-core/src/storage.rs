@@ -1,0 +1,264 @@
+// SQLite persistence. Everything except API keys lives here.
+// Schema v1: conversations + messages. Memory/personas extend in M3/M4.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use std::sync::Mutex;
+use std::path::Path;
+
+use crate::error::YoaError;
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ConversationSummary {
+    pub id: String,
+    pub title: String,
+    pub created_at: f64,
+    pub updated_at: f64,
+    pub pinned: bool,
+    pub message_count: i64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ChatMessage {
+    pub id: String,
+    pub conversation_id: String,
+    pub role: String,
+    pub content: String,
+    /// Raw `tool_calls` array from the assistant turn (M5). None otherwise.
+    pub tool_calls_json: Option<String>,
+    /// For tool-result rows: which assistant tool_call id this answers (M5).
+    pub tool_call_id: Option<String>,
+    pub created_at: f64,
+}
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+impl Db {
+    pub fn open(path: &str) -> Result<Self, YoaError> {
+        if let Some(parent) = Path::new(path).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = Connection::open(path)
+            .map_err(|e| YoaError::Storage(format!("open {path}: {e}")))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let db = Self { conn: Mutex::new(conn) };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&self) -> Result<(), YoaError> {
+        self.conn.lock().unwrap().execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS conversations (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                persona_id TEXT,
+                system_override TEXT,
+                auto_title_done INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                tool_calls_json TEXT,
+                tool_call_id TEXT,
+                created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
+            "#,
+        )?;
+        Ok(())
+    }
+
+    fn now() -> f64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
+    }
+
+    pub fn create_conversation(&self, title: Option<String>) -> Result<String, YoaError> {
+        let id = uuid_v4();
+        let t = Self::now();
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+            params![id, title.unwrap_or_default(), t],
+        )?;
+        Ok(id)
+    }
+
+    pub fn list_conversations(&self) -> Result<Vec<ConversationSummary>, YoaError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT c.id, c.title, c.created_at, c.updated_at, c.pinned,
+                    (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id)
+             FROM conversations c
+             WHERE c.archived = 0
+             ORDER BY c.pinned DESC, c.updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ConversationSummary {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    created_at: r.get(2)?,
+                    updated_at: r.get(3)?,
+                    pinned: r.get::<_, i64>(4)? != 0,
+                    message_count: r.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_messages(&self, conversation_id: &str) -> Result<Vec<ChatMessage>, YoaError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, conversation_id, role, content, tool_calls_json, tool_call_id, created_at
+             FROM messages WHERE conversation_id = ?1 ORDER BY created_at, rowid",
+        )?;
+        let rows = stmt
+            .query_map(params![conversation_id], map_message)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Insert a message; returns its id. Touches the conversation's updated_at.
+    pub fn append_message(
+        &self,
+        conversation_id: &str,
+        role: &str,
+        content: &str,
+        tool_calls_json: Option<&str>,
+    ) -> Result<String, YoaError> {
+        let id = uuid_v4();
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, conversation_id, role, content, tool_calls_json, Self::now()],
+        )?;
+        self.conn.lock().unwrap().execute(
+            "UPDATE conversations SET updated_at = ?2 WHERE id = ?1",
+            params![conversation_id, Self::now()],
+        )?;
+        Ok(id)
+    }
+
+    pub fn rename_conversation(&self, id: &str, title: &str) -> Result<(), YoaError> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE conversations SET title = ?2 WHERE id = ?1",
+            params![id, title],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_conversation(&self, id: &str) -> Result<(), YoaError> {
+        self.conn.lock().unwrap().execute("DELETE FROM conversations WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), YoaError> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE conversations SET pinned = ?2 WHERE id = ?1",
+            params![id, pinned as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Auto-title: after the first assistant reply, derive a short title from
+    /// the first user message. A manual rename later simply overwrites it;
+    /// the conversation is marked so we never re-title.
+    pub fn maybe_autotitle(&self, conversation_id: &str) -> Result<(), YoaError> {
+        let done: Option<i64> = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT auto_title_done FROM conversations WHERE id = ?1",
+                params![conversation_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if done.unwrap_or(1) != 0 {
+            return Ok(());
+        }
+        let first_user: Option<String> = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT content FROM messages
+                 WHERE conversation_id = ?1 AND role = 'user'
+                 ORDER BY created_at, rowid LIMIT 1",
+                params![conversation_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let title = first_user
+            .map(|t| autotitle_from(&t))
+            .unwrap_or_else(|| "New chat".to_string());
+        self.conn.lock().unwrap().execute(
+            "UPDATE conversations SET title = ?2, auto_title_done = 1 WHERE id = ?1",
+            params![conversation_id, title],
+        )?;
+        Ok(())
+    }
+}
+
+fn map_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
+    Ok(ChatMessage {
+        id: r.get(0)?,
+        conversation_id: r.get(1)?,
+        role: r.get(2)?,
+        content: r.get(3)?,
+        tool_calls_json: r.get(4)?,
+        tool_call_id: r.get(5)?,
+        created_at: r.get(6)?,
+    })
+}
+
+/// Derive a short title: first line, trimmed, hard-capped (grapheme-safe
+/// enough for a title: we cut on char boundaries).
+fn autotitle_from(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    let mut end = 0;
+    for (i, c) in line.char_indices() {
+        if i >= 48 {
+            break;
+        }
+        end = i + c.len_utf8();
+    }
+    let mut title = line[..end].trim_end().to_string();
+    if end < line.len() {
+        title.push('…');
+    }
+    if title.is_empty() {
+        title = "New chat".to_string();
+    }
+    title
+}
+
+/// RFC4122 v4 UUID from OS randomness (getrandom works on iOS/macOS/Linux).
+fn uuid_v4() -> String {
+    let mut b = [0u8; 16];
+    getrandom::getrandom(&mut b).expect("OS randomness unavailable");
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        h[0..4].concat(),
+        h[4..6].concat(),
+        h[6..8].concat(),
+        h[8..10].concat(),
+        h[10..16].concat()
+    )
+}

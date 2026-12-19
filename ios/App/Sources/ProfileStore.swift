@@ -1,0 +1,134 @@
+// App data layer: provider profiles (non-secret fields in UserDefaults,
+// API keys in the Keychain) and the shared YoaCore instance.
+
+import Foundation
+
+/// Swift-side mirror of the Rust `ProviderProfile` minus the API key.
+struct YoaProfile: Identifiable, Codable, Equatable {
+    var id: String
+    var name: String
+    var baseURL: String
+    var model: String
+    var temperature: Double
+    var topP: Double?
+    var maxTokens: Int?
+    var systemPrompt: String?
+    var stream: Bool
+
+    static func makeDefault() -> YoaProfile {
+        YoaProfile(
+            id: UUID().uuidString,
+            name: "Default",
+            baseURL: "https://api.openai.com/v1",
+            model: "gpt-4o-mini",
+            temperature: 0.7,
+            topP: nil,
+            maxTokens: nil,
+            systemPrompt: nil,
+            stream: true
+        )
+    }
+}
+
+/// Persists profiles (never keys) and exposes the Rust core.
+@MainActor
+final class ProfileStore: ObservableObject {
+    static let shared = ProfileStore()
+
+    private static let profilesKey = "yoa.profiles.v1"
+    private static let activeKey = "yoa.activeProfile.v1"
+
+    @Published var profiles: [YoaProfile] {
+        didSet { persist() }
+    }
+    @Published var activeProfileID: String {
+        didSet { UserDefaults.standard.set(activeProfileID, forKey: Self.activeKey) }
+    }
+
+    var activeProfile: YoaProfile? {
+        profiles.first { $0.id == activeProfileID } ?? profiles.first
+    }
+
+    private init() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: Self.profilesKey),
+           let decoded = try? JSONDecoder().decode([YoaProfile].self, from: data),
+           !decoded.isEmpty {
+            profiles = decoded
+        } else {
+            profiles = [.makeDefault()]
+        }
+        activeProfileID = defaults.string(forKey: Self.activeKey) ?? profiles[0].id
+    }
+
+    func save(_ profile: YoaProfile, apiKey: String?) {
+        if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
+            profiles[idx] = profile
+        } else {
+            profiles.append(profile)
+        }
+        if let apiKey, !apiKey.isEmpty {
+            KeychainStore.setKey(apiKey, for: profile.id)
+        }
+    }
+
+    func delete(_ profile: YoaProfile) {
+        profiles.removeAll { $0.id == profile.id }
+        KeychainStore.deleteKey(for: profile.id)
+        if activeProfileID == profile.id {
+            activeProfileID = profiles.first?.id ?? ""
+        }
+        if profiles.isEmpty {
+            profiles = [.makeDefault()]
+            activeProfileID = profiles[0].id
+        }
+    }
+
+    func apiKey(for profile: YoaProfile) -> String {
+        KeychainStore.key(for: profile.id) ?? ""
+    }
+
+    /// Convert to the UniFFI record, injecting the Keychain key.
+    func ffiProfile(_ profile: YoaProfile) -> ProviderProfile {
+        ProviderProfile(
+            id: profile.id,
+            name: profile.name,
+            baseUrl: profile.baseURL,
+            model: profile.model,
+            apiKey: apiKey(for: profile),
+            temperature: profile.temperature,
+            topP: profile.topP,
+            maxTokens: profile.maxTokens.map { UInt32($0) },
+            systemPrompt: profile.systemPrompt,
+            stream: profile.stream
+        )
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(profiles) {
+            UserDefaults.standard.set(data, forKey: Self.profilesKey)
+        }
+    }
+}
+
+/// Holds the single YoaCore instance (Rust runtime + SQLite).
+@MainActor
+final class YoaCoreService {
+    static let shared = YoaCoreService()
+
+    let core: YoaCore
+
+    private init() {
+        let fm = FileManager.default
+        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = support.appendingPathComponent("YourOwnAI", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dbPath = dir.appendingPathComponent("yoa.sqlite").path
+        do {
+            core = try YoaCore(dbPath: dbPath)
+        } catch {
+            // The core is essential; failing to open SQLite is unrecoverable.
+            fatalError("YoaCore init failed: \(error)")
+        }
+    }
+}
