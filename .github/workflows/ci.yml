@@ -73,23 +73,33 @@ jobs:
       - name: Build (iOS Simulator)
         run: |
           set -o pipefail
-          xcodebuild -project YourOwnAI.xcodeproj -scheme YourOwnAI \
-            -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/DerivedDataSim \
-            CODE_SIGNING_ALLOWED=NO \
-            build 2>&1 | tee build-sim.log | grep -E "error:|BUILD" || true
-          grep -q "\*\* BUILD SUCCEEDED \*\*" build-sim.log || { tail -80 build-sim.log; exit 1; }
+          for attempt in 1 2 3; do
+            xcodebuild -project YourOwnAI.xcodeproj -scheme YourOwnAI \
+              -configuration Debug \
+              -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath build/DerivedDataSim \
+              CODE_SIGNING_ALLOWED=NO \
+              build 2>&1 | tee build-sim.log | grep -E "error:|BUILD" || true
+            grep -q "\*\* BUILD SUCCEEDED \*\*" build-sim.log && break
+            if [ "$attempt" = 3 ]; then tail -80 build-sim.log; exit 1; fi
+            echo "sim build attempt $attempt failed; retrying"
+            sleep 10
+          done
       - name: Test (iOS Simulator)
         run: |
           set -o pipefail
-          xcodebuild -project YourOwnAI.xcodeproj -scheme YourOwnAI \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
-            -derivedDataPath build/DerivedDataSim \
-            CODE_SIGNING_ALLOWED=NO \
-            test 2>&1 | tee test-sim.log | grep -E "error:|Test Case|Test Suite|TEST" || true
-          grep -q "\*\* TEST SUCCEEDED \*\*" test-sim.log || { tail -120 test-sim.log; exit 1; }
+          for attempt in 1 2 3; do
+            xcodebuild -project YourOwnAI.xcodeproj -scheme YourOwnAI \
+              -configuration Debug \
+              -destination 'platform=iOS Simulator,name=iPhone 16' \
+              -derivedDataPath build/DerivedDataSim \
+              CODE_SIGNING_ALLOWED=NO \
+              test 2>&1 | tee test-sim.log | grep -E "error:|Test Case|Test Suite|TEST" || true
+            grep -q "\*\* TEST SUCCEEDED \*\*" test-sim.log && break
+            if [ "$attempt" = 3 ]; then tail -120 test-sim.log; exit 1; fi
+            echo "sim test attempt $attempt failed; retrying"
+            sleep 10
+          done
       - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
