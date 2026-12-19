@@ -96,8 +96,8 @@ final class ChatViewModel: ObservableObject {
             var newRows: [ChatRow] = []
             for m in msgs ?? [] {
                 if m.role == "toolcall-placeholder" { continue }
-                if let tj = m.toolCallsJson, let calls = toolCalls(fromJSON: tj) {
-                    for call in calls {
+                if let tj = m.toolCallsJson {
+                    for call in toolCalls(fromJSON: tj) {
                         newRows.append(ChatRow(id: call.id, role: "toolcall", text: call.command))
                         toolCards[call.id] = ToolCardState(
                             id: call.id, command: call.command, isRunning: false, exitCode: nil
