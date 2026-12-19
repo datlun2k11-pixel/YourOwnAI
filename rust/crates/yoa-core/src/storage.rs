@@ -2,8 +2,8 @@
 // Schema v1: conversations + messages. Memory/personas extend in M3/M4.
 
 use rusqlite::{params, Connection, OptionalExtension};
-use std::sync::Mutex;
 use std::path::Path;
+use std::sync::Mutex;
 
 use crate::error::YoaError;
 
@@ -39,12 +39,14 @@ impl Db {
         if let Some(parent) = Path::new(path).parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = Connection::open(path)
-            .map_err(|e| YoaError::Storage(format!("open {path}: {e}")))?;
+        let conn =
+            Connection::open(path).map_err(|e| YoaError::Storage(format!("open {path}: {e}")))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let db = Self { conn: Mutex::new(conn) };
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
         db.migrate()?;
         Ok(db)
     }
@@ -143,7 +145,14 @@ impl Db {
         self.conn.lock().unwrap().execute(
             "INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, conversation_id, role, content, tool_calls_json, Self::now()],
+            params![
+                id,
+                conversation_id,
+                role,
+                content,
+                tool_calls_json,
+                Self::now()
+            ],
         )?;
         self.conn.lock().unwrap().execute(
             "UPDATE conversations SET updated_at = ?2 WHERE id = ?1",
@@ -161,7 +170,10 @@ impl Db {
     }
 
     pub fn delete_conversation(&self, id: &str) -> Result<(), YoaError> {
-        self.conn.lock().unwrap().execute("DELETE FROM conversations WHERE id = ?1", params![id])?;
+        self.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM conversations WHERE id = ?1", params![id])?;
         Ok(())
     }
 

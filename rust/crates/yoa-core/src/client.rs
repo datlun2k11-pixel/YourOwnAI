@@ -98,7 +98,8 @@ impl SseParser {
                     }
                 }
             } else if let Some(rest) = line.strip_prefix("data:") {
-                self.data_lines.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+                self.data_lines
+                    .push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
             }
             // ignore other fields (event:, id:, retry:) and comments (": ping")
         }
@@ -187,7 +188,10 @@ pub async fn stream_chat(
             .await
             .map_err(|e| YoaError::Network(e.to_string()))?;
         if !status.is_success() {
-            return Err(YoaError::Api(format!("HTTP {status}: {}", truncate(&text, 400))));
+            return Err(YoaError::Api(format!(
+                "HTTP {status}: {}",
+                truncate(&text, 400)
+            )));
         }
         let v: Value = serde_json::from_str(&text)
             .map_err(|e| YoaError::Api(format!("bad response JSON: {e}")))?;
@@ -217,7 +221,10 @@ pub async fn stream_chat(
             .text()
             .await
             .unwrap_or_else(|_| "<unreadable body>".into());
-        return Err(YoaError::Api(format!("HTTP {status}: {}", truncate(&text, 400))));
+        return Err(YoaError::Api(format!(
+            "HTTP {status}: {}",
+            truncate(&text, 400)
+        )));
     }
 
     let mut stream = resp.bytes_stream();
@@ -266,10 +273,13 @@ pub async fn fetch_models(profile: &ProviderProfile) -> Result<Vec<String>, YoaE
         .await
         .map_err(|e| YoaError::Network(e.to_string()))?;
     if !status.is_success() {
-        return Err(YoaError::Api(format!("HTTP {status}: {}", truncate(&text, 400))));
+        return Err(YoaError::Api(format!(
+            "HTTP {status}: {}",
+            truncate(&text, 400)
+        )));
     }
-    let v: Value = serde_json::from_str(&text)
-        .map_err(|e| YoaError::Api(format!("bad models JSON: {e}")))?;
+    let v: Value =
+        serde_json::from_str(&text).map_err(|e| YoaError::Api(format!("bad models JSON: {e}")))?;
     // OpenAI shape: {"data": [{"id": ...}]}; some proxies return bare arrays.
     let ids: Vec<String> = if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
         arr.iter()
@@ -321,17 +331,15 @@ mod tests {
 
     #[test]
     fn request_body_shape() {
-        let history = vec![
-            ChatMessage {
-                id: "1".into(),
-                conversation_id: "c".into(),
-                role: "user".into(),
-                content: "hi".into(),
-                tool_calls_json: None,
-                tool_call_id: None,
-                created_at: 1.0,
-            },
-        ];
+        let history = vec![ChatMessage {
+            id: "1".into(),
+            conversation_id: "c".into(),
+            role: "user".into(),
+            content: "hi".into(),
+            tool_calls_json: None,
+            tool_call_id: None,
+            created_at: 1.0,
+        }];
         let body = request_body(&profile(), &history);
         assert_eq!(body["model"], "gpt-test");
         assert_eq!(body["stream"], true);
@@ -406,7 +414,10 @@ mod tests {
     fn urls_are_trimmed() {
         let mut p = profile();
         p.base_url = "https://example.com/v1/".into();
-        assert_eq!(p.completions_url(), "https://example.com/v1/chat/completions");
+        assert_eq!(
+            p.completions_url(),
+            "https://example.com/v1/chat/completions"
+        );
         assert_eq!(p.models_url(), "https://example.com/v1/models");
     }
 }

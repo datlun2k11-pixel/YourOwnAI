@@ -38,7 +38,8 @@ fn messages_append_and_cascade_delete() {
     let db = temp_db();
     let conv = db.create_conversation(None).unwrap();
     db.append_message(&conv, "user", "first", None).unwrap();
-    db.append_message(&conv, "assistant", "reply", None).unwrap();
+    db.append_message(&conv, "assistant", "reply", None)
+        .unwrap();
     let msgs = db.get_messages(&conv).unwrap();
     assert_eq!(msgs.len(), 2);
     assert_eq!(msgs[0].role, "user");
@@ -52,8 +53,13 @@ fn messages_append_and_cascade_delete() {
 fn autotitle_only_once() {
     let db = temp_db();
     let conv = db.create_conversation(None).unwrap();
-    db.append_message(&conv, "user", "What is the meaning of rust ownership and lifetimes in practice?", None)
-        .unwrap();
+    db.append_message(
+        &conv,
+        "user",
+        "What is the meaning of rust ownership and lifetimes in practice?",
+        None,
+    )
+    .unwrap();
     db.maybe_autotitle(&conv).unwrap();
     let title1 = db.list_conversations().unwrap()[0].title.clone();
     assert!(title1.starts_with("What is the meaning"));
@@ -70,8 +76,13 @@ fn autotitle_only_once() {
 fn autotitle_truncates_multibyte_safely() {
     let db = temp_db();
     let conv = db.create_conversation(None).unwrap();
-    db.append_message(&conv, "user", &"日本語のテキストがとても長くてタイトルに収まらない場合のテストです。".repeat(3), None)
-        .unwrap();
+    db.append_message(
+        &conv,
+        "user",
+        &"日本語のテキストがとても長くてタイトルに収まらない場合のテストです。".repeat(3),
+        None,
+    )
+    .unwrap();
     db.maybe_autotitle(&conv).unwrap();
     let _ = db.list_conversations().unwrap()[0].title.clone(); // no panic
 }

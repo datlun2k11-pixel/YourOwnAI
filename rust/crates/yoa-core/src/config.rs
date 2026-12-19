@@ -40,7 +40,9 @@ impl ProviderProfile {
             return Err(YoaError::Config("base URL is empty".into()));
         }
         if !self.base_url.starts_with("http://") && !self.base_url.starts_with("https://") {
-            return Err(YoaError::Config("base URL must start with http(s)://".into()));
+            return Err(YoaError::Config(
+                "base URL must start with http(s)://".into(),
+            ));
         }
         if self.model.trim().is_empty() {
             return Err(YoaError::Config("model name is empty".into()));
