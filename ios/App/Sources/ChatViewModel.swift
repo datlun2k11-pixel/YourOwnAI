@@ -500,7 +500,7 @@ final class ChatViewModel: ObservableObject {
                     return
                 }
                 let pid = YOASandbox.runCommand(
-                    command: card.command,
+                    card.command,
                     timeout: 60,
                     lineHandler: { [weak self] line, isErr in
                         Task { @MainActor in

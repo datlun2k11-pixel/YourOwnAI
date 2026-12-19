@@ -136,7 +136,7 @@ struct TerminalScreen: View {
         output += "$ \(cmd)\n"
         isRunning = true
         currentPID = YOASandbox.runCommand(
-            command: cmd,
+            cmd,
             timeout: 120,
             lineHandler: { line, _ in
                 Task { @MainActor in
