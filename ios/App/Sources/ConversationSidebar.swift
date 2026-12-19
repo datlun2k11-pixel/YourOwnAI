@@ -170,7 +170,7 @@ struct ConversationSidebar: View {
         HStack {
             if editMode {
                 Image(systemName: selected.contains(conversation.id) ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selected.contains(conversation.id) ? .tint : .secondary)
+                    .foregroundStyle(selected.contains(conversation.id) ? Color.accentColor : Color.secondary)
                     .onTapGesture { toggleSelect(conversation.id) }
             }
             VStack(alignment: .leading, spacing: 3) {

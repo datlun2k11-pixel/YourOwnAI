@@ -135,13 +135,17 @@ final class ChatViewModel: ObservableObject {
 
     private func armUndo(_ deletion: PendingDeletion) {
         pendingDeletion?.expires?.cancel()
-        pendingDeletion = deletion
-        deletion.expires = Task { [weak self] in
+        let id = deletion.id
+        let expiry = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 6_000_000_000)
-            if !Task.isCancelled, self?.pendingDeletion?.id == deletion.id {
+            if !Task.isCancelled, self?.pendingDeletion?.id == id {
                 self?.pendingDeletion = nil
             }
         }
+        pendingDeletion = PendingDeletion(
+            id: deletion.id, summary: deletion.summary,
+            messages: deletion.messages, expires: expiry
+        )
     }
 
     func undoDelete() {

@@ -197,5 +197,5 @@ struct MessageBubble: View {
 }
 
 #Preview {
-    NavigationStack { ChatView() }
+    NavigationStack { ChatView(model: ChatViewModel()) }
 }
