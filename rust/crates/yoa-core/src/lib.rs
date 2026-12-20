@@ -159,6 +159,18 @@ impl YoaCore {
         self.db.set_pinned(&id, pinned)
     }
 
+    /// Pin a conversation to a specific provider profile + model (pass 4
+    /// model switcher). Clearing both follows the app default again.
+    pub fn set_conversation_model(
+        &self,
+        conversation_id: String,
+        profile_id: Option<String>,
+        model: Option<String>,
+    ) -> Result<(), YoaError> {
+        self.db
+            .set_conversation_model(&conversation_id, profile_id.as_deref(), model.as_deref())
+    }
+
     /// Insert a message into an existing conversation (used by Swift for
     /// undo-delete restore, duplicates, imports and tool results).
     pub fn append_message(

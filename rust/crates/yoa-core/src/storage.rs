@@ -15,6 +15,10 @@ pub struct ConversationSummary {
     pub updated_at: f64,
     pub pinned: bool,
     pub message_count: i64,
+    /// Per-conversation model override (pass 4): which provider profile and
+    /// model this conversation pins to. None → follow the app default.
+    pub profile_id: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -94,6 +98,14 @@ impl Db {
             );
             "#,
         )?;
+        // Pass-4 columns: per-conversation model override. ALTER TABLE has no
+        // IF NOT EXISTS for columns; duplicates on re-open are fine to ignore.
+        for sql in [
+            "ALTER TABLE conversations ADD COLUMN profile_id TEXT",
+            "ALTER TABLE conversations ADD COLUMN model TEXT",
+        ] {
+            let _ = self.conn.lock().unwrap().execute(sql, []);
+        }
         Ok(())
     }
 
@@ -118,7 +130,8 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT c.id, c.title, c.created_at, c.updated_at, c.pinned,
-                    (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id)
+                    (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id),
+                    c.profile_id, c.model
              FROM conversations c
              WHERE c.archived = 0
              ORDER BY c.pinned DESC, c.updated_at DESC",
@@ -132,6 +145,8 @@ impl Db {
                     updated_at: r.get(3)?,
                     pinned: r.get::<_, i64>(4)? != 0,
                     message_count: r.get(5)?,
+                    profile_id: r.get(6)?,
+                    model: r.get(7)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -198,6 +213,26 @@ impl Db {
         self.conn.lock().unwrap().execute(
             "UPDATE conversations SET pinned = ?2 WHERE id = ?1",
             params![id, pinned as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Per-conversation model override (pass 4). `None`/`None` clears the
+    /// override so the conversation follows the app default again.
+    pub fn set_conversation_model(
+        &self,
+        id: &str,
+        profile_id: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<(), YoaError> {
+        let clear = profile_id.is_none() && model.is_none();
+        self.conn.lock().unwrap().execute(
+            "UPDATE conversations SET profile_id = ?2, model = ?3 WHERE id = ?1",
+            params![
+                id,
+                if clear { None } else { profile_id },
+                if clear { None } else { model }
+            ],
         )?;
         Ok(())
     }

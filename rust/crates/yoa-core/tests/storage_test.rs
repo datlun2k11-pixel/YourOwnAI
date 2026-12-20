@@ -90,3 +90,48 @@ fn autotitle_truncates_multibyte_safely() {
     db.maybe_autotitle(&conv).unwrap();
     let _ = db.list_conversations().unwrap()[0].title.clone(); // no panic
 }
+
+#[test]
+fn conversation_model_override_roundtrip() {
+    let db = temp_db();
+    let conv = db.create_conversation(None).unwrap();
+    let summary = |db: &Db| db.list_conversations().unwrap().remove(0);
+
+    let s = summary(&db);
+    assert!(s.profile_id.is_none());
+    assert!(s.model.is_none());
+
+    db.set_conversation_model(&conv, Some("p2"), Some("llama-3"))
+        .unwrap();
+    let s = summary(&db);
+    assert_eq!(s.profile_id.as_deref(), Some("p2"));
+    assert_eq!(s.model.as_deref(), Some("llama-3"));
+
+    db.set_conversation_model(&conv, Some("p3"), Some("qwen"))
+        .unwrap();
+    let s = summary(&db);
+    assert_eq!(s.profile_id.as_deref(), Some("p3"));
+
+    db.set_conversation_model(&conv, None, None).unwrap();
+    let s = summary(&db);
+    assert!(s.profile_id.is_none());
+    assert!(s.model.is_none());
+}
+
+#[test]
+fn conversation_model_override_survives_reopen() {
+    let dir = std::env::temp_dir().join(format!("yoa-reopen-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("override.sqlite3");
+    let _ = std::fs::remove_file(&path);
+    let db = Db::open(path.to_str().unwrap()).unwrap();
+    let conv = db.create_conversation(None).unwrap();
+    db.set_conversation_model(&conv, Some("px"), Some("m1"))
+        .unwrap();
+    drop(db);
+    let db2 = Db::open(path.to_str().unwrap()).unwrap();
+    let s = db2.list_conversations().unwrap().remove(0);
+    assert_eq!(s.profile_id.as_deref(), Some("px"));
+    assert_eq!(s.model.as_deref(), Some("m1"));
+    let _ = std::fs::remove_file(&path);
+}
