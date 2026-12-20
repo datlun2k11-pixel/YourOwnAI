@@ -46,7 +46,7 @@ enum AttachmentCodec {
         return downscale(image, maxEdge: maxEdge)
     }
 
-    static func downscale(_ image: UIImage, maxEdge: CGFloat) -> UIImage {
+    static func downscale(_ image: UIImage, maxEdge: CGFloat = AttachmentCodec.maxEdge) -> UIImage {
         let longest = max(image.size.width, image.size.height)
         guard longest > maxEdge, longest > 0 else { return image }
         let scale = maxEdge / longest
