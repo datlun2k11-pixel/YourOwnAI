@@ -58,6 +58,7 @@ impl YoaCore {
     /// conversation when `conversation_id` is None), appends the user
     /// message, then streams the assistant reply through `callbacks`.
     /// Returns a stream handle usable with `cancel_stream`.
+    #[allow(clippy::too_many_arguments)]
     pub fn chat_stream(
         &self,
         profile: ProviderProfile,
@@ -65,6 +66,7 @@ impl YoaCore {
         user_text: String,
         tools_enabled: bool,
         thinking: Option<String>,
+        attachments_json: Option<String>,
         callbacks: Box<dyn StreamCallbacks>,
     ) -> u64 {
         let id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
@@ -77,6 +79,7 @@ impl YoaCore {
                 &user_text,
                 tools_enabled,
                 thinking,
+                attachments_json,
                 &*callbacks,
             )
             .await;
@@ -259,6 +262,7 @@ impl YoaCore {
         role: String,
         content: String,
         tool_call_id: Option<String>,
+        attachments_json: Option<String>,
     ) -> Result<String, YoaError> {
         self.db.append_message(
             &conversation_id,
@@ -267,6 +271,7 @@ impl YoaCore {
             None,
             tool_call_id.as_deref(),
             None,
+            attachments_json.as_deref(),
         )
     }
 
@@ -344,6 +349,7 @@ fn tools_arg(enabled: bool) -> Option<Vec<serde_json::Value>> {
 /// When the model requests tools, the assistant tool_calls message is
 /// persisted and returned to Swift for execution (agent loop continues
 /// via `continue_stream`).
+#[allow(clippy::too_many_arguments)]
 async fn run_chat_turn(
     db: &Db,
     profile: &ProviderProfile,
@@ -351,6 +357,7 @@ async fn run_chat_turn(
     user_text: &str,
     tools_enabled: bool,
     thinking: Option<String>,
+    attachments_json: Option<String>,
     callbacks: &dyn StreamCallbacks,
 ) -> Result<String, YoaError> {
     let conv_id = match conversation_id {
@@ -358,7 +365,15 @@ async fn run_chat_turn(
         None => db.create_conversation(None)?,
     };
     let history = {
-        db.append_message(&conv_id, "user", user_text, None, None, None)?;
+        db.append_message(
+            &conv_id,
+            "user",
+            user_text,
+            None,
+            None,
+            None,
+            attachments_json.as_deref(),
+        )?;
         db.get_messages(&conv_id)?
     };
     stream_assistant(
@@ -427,7 +442,8 @@ async fn stream_assistant(
 
     if tool_calls.is_empty() {
         let payload = {
-            let message_id = db.append_message(conv_id, "assistant", &content, None, None, None)?;
+            let message_id =
+                db.append_message(conv_id, "assistant", &content, None, None, None, None)?;
             db.maybe_autotitle(conv_id)?;
             serde_json::json!({
                 "conversation_id": conv_id,
@@ -460,6 +476,7 @@ async fn stream_assistant(
         "assistant",
         &content,
         Some(&calls_json),
+        None,
         None,
         None,
     )?;

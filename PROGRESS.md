@@ -83,6 +83,12 @@ testing happens on real devices via unsigned IPA artifacts).
   assistant tool_calls immediately followed by their results, and logs a
   warning listing the repairs; debug builds dump a redacted outgoing request
   (no keys, 80-char content preview) to stderr.
+- **Verified live on NVIDIA NIM** — a hand-built request with the legacy
+  broken tool row reproduces the exact reported failure (HTTP 400 "missing
+  field tool_call_id"); the same turn through the app pipeline returns 200,
+  and a real streaming turn assembles the tool call (id/name/arguments)
+  correctly. Checked with `cargo run --example nim_live_check` (key comes
+  from the environment, never logged).
 - **Verified** — cargo test/clippy/fmt green: 29 lib tests (assembler parallel
   delta merge, unique generated ids, 6 sanitizer cases, redacted dump), 17
   storage tests (DB round-trip with tool_call_id order, old-schema DB opens +
@@ -94,3 +100,12 @@ testing happens on real devices via unsigned IPA artifacts).
 - **Remaining risks** — error banner Retry / "Copy details" button is a UI
   task (not done here); sanitizer trusts ids stored by the fixed writer from
   now on; the debug request dump only exists in debug builds.
+## UI polish pass 4d (images)
+- User messages can carry image attachments: PhotosPicker (up to 6) with
+  staged thumbnails (spinner while encoding, tap ✕ to remove), downscale to
+  2048px JPEG 0.85 data URLs off-main, persisted in a new nullable
+  `messages.attachments_json` column and re-sent to the API as OpenAI content
+  parts (`image_url`); thumbnails render in the user bubble; send is gated
+  while encoding; a "This model can't read images — Switch model" warning
+  appears when the pinned model lacks the vision cap. Camera capture, PDF
+  text, and video keyframes come later in 4d.

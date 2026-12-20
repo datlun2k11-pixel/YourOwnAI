@@ -244,13 +244,27 @@ struct MessageBubble: View {
 
     var body: some View {
         if row.role == "user" {
-            HStack {
+            HStack(alignment: .bottom) {
                 Spacer(minLength: 48)
-                Text(row.text)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(Color.accentColor.opacity(0.22), in: RoundedRectangle(cornerRadius: 18))
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !row.attachments.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(row.attachments, id: \.id) { attachment in
+                                AttachmentThumbView(dataUrl: attachment.dataUrl)
+                            }
+                        }
+                        .accessibilityLabel(
+                            "\(row.attachments.count) attached image\(row.attachments.count == 1 ? "" : "s")"
+                        )
+                    }
+                    if !row.text.isEmpty {
+                        Text(row.text)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Color.accentColor.opacity(0.22), in: RoundedRectangle(cornerRadius: 18))
+                    }
+                }
             }
         } else if !row.text.isEmpty || !row.reasoning.isEmpty {
             HStack(alignment: .top, spacing: 8) {

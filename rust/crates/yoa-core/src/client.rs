@@ -53,6 +53,7 @@ pub(crate) fn sanitize_history(history: &[ChatMessage]) -> (Vec<ChatMessage>, Ve
                 tool_calls_json: None,
                 tool_call_id: Some(id),
                 reasoning: None,
+                attachments_json: None,
                 created_at: 0.0,
             });
         }
@@ -100,6 +101,34 @@ pub(crate) fn sanitize_history(history: &[ChatMessage]) -> (Vec<ChatMessage>, Ve
     (out, repairs)
 }
 
+/// Builds the API `content` for one message. With attachments (pass 4d) it
+/// becomes an OpenAI content-parts array: an optional text part plus one
+/// image_url part per stored image data URL. Without them it stays a plain
+/// string so providers that reject part arrays for plain text are unaffected.
+fn message_content(m: &ChatMessage) -> Value {
+    let items = m
+        .attachments_json
+        .as_deref()
+        .and_then(|a| serde_json::from_str::<Vec<Value>>(a).ok())
+        .unwrap_or_default();
+    let image_urls: Vec<&str> = items
+        .iter()
+        .filter(|i| i.get("kind").and_then(|k| k.as_str()) == Some("image"))
+        .filter_map(|i| i.get("dataUrl").and_then(|u| u.as_str()))
+        .collect();
+    if image_urls.is_empty() {
+        return json!(m.content);
+    }
+    let mut parts = Vec::new();
+    if !m.content.is_empty() {
+        parts.push(json!({"type": "text", "text": m.content}));
+    }
+    for url in image_urls {
+        parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+    }
+    Value::Array(parts)
+}
+
 pub fn api_messages(history: &[ChatMessage], system_prompt: Option<&str>) -> Vec<Value> {
     let (history, repairs) = sanitize_history(history);
     if !repairs.is_empty() {
@@ -117,7 +146,7 @@ pub fn api_messages(history: &[ChatMessage], system_prompt: Option<&str>) -> Vec
     for m in history {
         match m.role.as_str() {
             "user" | "assistant" => {
-                let mut msg = json!({"role": m.role, "content": m.content});
+                let mut msg = json!({"role": m.role, "content": message_content(&m)});
                 if let Some(tj) = &m.tool_calls_json {
                     if let Ok(calls) = serde_json::from_str::<Vec<Value>>(tj) {
                         msg["tool_calls"] = Value::Array(calls);
@@ -911,6 +940,7 @@ mod tests {
             tool_calls_json: None,
             tool_call_id: None,
             reasoning: None,
+            attachments_json: None,
             created_at: 1.0,
         }];
         let body = request_body(&profile(), &history, None, None);
@@ -1018,6 +1048,7 @@ mod tests {
                 ),
                 tool_call_id: None,
                 reasoning: None,
+                attachments_json: None,
                 created_at: 1.0,
             },
             ChatMessage {
@@ -1028,6 +1059,7 @@ mod tests {
                 tool_calls_json: None,
                 tool_call_id: Some("call_1".into()),
                 reasoning: None,
+                attachments_json: None,
                 created_at: 2.0,
             },
         ];
@@ -1141,6 +1173,7 @@ mod tests {
             tool_calls_json: tool_calls_json.map(|s| s.to_string()),
             tool_call_id: tool_call_id.map(|s| s.to_string()),
             reasoning: None,
+            attachments_json: None,
             created_at,
         }
     }
@@ -1319,5 +1352,40 @@ mod tests {
         ];
         let body = request_body(&profile(), &history, None, None);
         dump_request(&body);
+    }
+
+    #[test]
+    fn api_messages_attachments_become_content_parts() {
+        let mut m = cm("user", "what is this?", None, None, 1.0);
+        m.attachments_json =
+            Some(r#"[{"kind":"image","dataUrl":"data:image/jpeg;base64,AAAA"}]"#.into());
+        let msgs = api_messages(&[m], None);
+        let content = &msgs[0]["content"];
+        assert!(content.is_array());
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "what is this?");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(
+            content[1]["image_url"]["url"],
+            "data:image/jpeg;base64,AAAA"
+        );
+    }
+
+    #[test]
+    fn api_messages_attachments_text_only_when_caption_empty() {
+        let mut m = cm("user", "", None, None, 1.0);
+        m.attachments_json =
+            Some(r#"[{"kind":"image","dataUrl":"data:image/jpeg;base64,AAAA"}]"#.into());
+        let msgs = api_messages(&[m], None);
+        let content = msgs[0]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], "image_url");
+    }
+
+    #[test]
+    fn api_messages_no_attachments_keeps_plain_string() {
+        let m = cm("user", "plain", None, None, 1.0);
+        let msgs = api_messages(&[m], None);
+        assert!(msgs[0]["content"].is_string());
     }
 }

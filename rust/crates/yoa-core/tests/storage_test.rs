@@ -42,9 +42,9 @@ fn conversation_crud_roundtrip() {
 fn messages_append_and_cascade_delete() {
     let db = temp_db();
     let conv = db.create_conversation(None).unwrap();
-    db.append_message(&conv, "user", "first", None, None, None)
+    db.append_message(&conv, "user", "first", None, None, None, None)
         .unwrap();
-    db.append_message(&conv, "assistant", "reply", None, None, None)
+    db.append_message(&conv, "assistant", "reply", None, None, None, None)
         .unwrap();
     let msgs = db.get_messages(&conv).unwrap();
     assert_eq!(msgs.len(), 2);
@@ -66,6 +66,7 @@ fn autotitle_only_once() {
         None,
         None,
         None,
+        None,
     )
     .unwrap();
     db.maybe_autotitle(&conv).unwrap();
@@ -74,7 +75,7 @@ fn autotitle_only_once() {
     assert!(title1.chars().count() <= 50);
 
     db.rename_conversation(&conv, "manual").unwrap();
-    db.append_message(&conv, "assistant", "ok", None, None, None)
+    db.append_message(&conv, "assistant", "ok", None, None, None, None)
         .unwrap();
     db.maybe_autotitle(&conv).unwrap();
     // auto_title_done already set; manual rename survives
@@ -89,6 +90,7 @@ fn autotitle_truncates_multibyte_safely() {
         &conv,
         "user",
         &"日本語のテキストがとても長くてタイトルに収まらない場合のテストです。".repeat(3),
+        None,
         None,
         None,
         None,
@@ -289,7 +291,7 @@ fn model_caps_default_matches_record() {
 fn message_reasoning_roundtrip() {
     let db = temp_db();
     let conv = db.create_conversation(None).unwrap();
-    db.append_message(&conv, "user", "hi", None, None, None)
+    db.append_message(&conv, "user", "hi", None, None, None, None)
         .unwrap();
     db.append_message(
         &conv,
@@ -298,6 +300,7 @@ fn message_reasoning_roundtrip() {
         None,
         None,
         Some("chain of thought"),
+        None,
     )
     .unwrap();
     let msgs = db.get_messages(&conv).unwrap();
@@ -328,9 +331,9 @@ fn tool_call_history_roundtrip_through_db() {
         {"id":"call_a","type":"function","function":{"name":"run_shell","arguments":"{\"command\":\"uname -a\"}"}},
         {"id":"call_b","type":"function","function":{"name":"run_shell","arguments":"{\"command\":\"df -h\"}"}}
     ]"#;
-    db.append_message(&conv, "user", "check the system", None, None, None)
+    db.append_message(&conv, "user", "check the system", None, None, None, None)
         .unwrap();
-    db.append_message(&conv, "assistant", "", Some(calls), None, None)
+    db.append_message(&conv, "assistant", "", Some(calls), None, None, None)
         .unwrap();
     db.append_message(
         &conv,
@@ -338,6 +341,7 @@ fn tool_call_history_roundtrip_through_db() {
         "exit code: 0\n\nLinux ...",
         None,
         Some("call_a"),
+        None,
         None,
     )
     .unwrap();
@@ -347,6 +351,7 @@ fn tool_call_history_roundtrip_through_db() {
         "exit code: 0\n\nFilesystem ...",
         None,
         Some("call_b"),
+        None,
         None,
     )
     .unwrap();

@@ -36,6 +36,10 @@ pub struct ChatMessage {
     /// Chain-of-thought text the model emitted for this turn (pass 4). Never
     /// sent back to the model in history.
     pub reasoning: Option<String>,
+    /// Attachment descriptors for this message (pass 4d), e.g. images as
+    /// `[{"kind":"image","dataUrl":"data:image/jpeg;base64,..."}]`. Only
+    /// user messages carry them today.
+    pub attachments_json: Option<String>,
     pub created_at: f64,
 }
 
@@ -142,6 +146,7 @@ impl Db {
             "ALTER TABLE conversations ADD COLUMN model TEXT",
             "ALTER TABLE messages ADD COLUMN reasoning TEXT",
             "ALTER TABLE conversations ADD COLUMN thinking TEXT",
+            "ALTER TABLE messages ADD COLUMN attachments_json TEXT",
         ] {
             let _ = self.conn.lock().unwrap().execute(sql, []);
         }
@@ -258,7 +263,7 @@ impl Db {
     pub fn get_messages(&self, conversation_id: &str) -> Result<Vec<ChatMessage>, YoaError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, role, content, tool_calls_json, tool_call_id, reasoning, created_at
+            "SELECT id, conversation_id, role, content, tool_calls_json, tool_call_id, reasoning, attachments_json, created_at
              FROM messages WHERE conversation_id = ?1 ORDER BY created_at, rowid",
         )?;
         let rows = stmt
@@ -279,11 +284,12 @@ impl Db {
         tool_calls_json: Option<&str>,
         tool_call_id: Option<&str>,
         reasoning: Option<&str>,
+        attachments_json: Option<&str>,
     ) -> Result<String, YoaError> {
         let id = uuid_v4();
         self.conn.lock().unwrap().execute(
-            "INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, tool_call_id, reasoning, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, tool_call_id, reasoning, attachments_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 id,
                 conversation_id,
@@ -292,6 +298,7 @@ impl Db {
                 tool_calls_json,
                 tool_call_id,
                 reasoning,
+                attachments_json,
                 Self::now()
             ],
         )?;
@@ -662,7 +669,8 @@ fn map_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
         tool_calls_json: r.get(4)?,
         tool_call_id: r.get(5)?,
         reasoning: r.get(6)?,
-        created_at: r.get(7)?,
+        attachments_json: r.get(7)?,
+        created_at: r.get(8)?,
     })
 }
 

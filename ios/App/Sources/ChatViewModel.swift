@@ -14,10 +14,12 @@ struct ChatRow: Identifiable, Equatable {
     var isStreaming: Bool = false
     /// When the first reasoning delta of the current stream arrived.
     var reasoningStarted: Date? = nil
+    /// Image attachments shipped with a user message (pass 4d).
+    var attachments: [ChatAttachment] = []
 
     static func == (lhs: ChatRow, rhs: ChatRow) -> Bool {
         lhs.id == rhs.id && lhs.text == rhs.text && lhs.reasoning == rhs.reasoning
-            && lhs.isStreaming == rhs.isStreaming
+            && lhs.isStreaming == rhs.isStreaming && lhs.attachments == rhs.attachments
     }
 }
 
@@ -98,6 +100,8 @@ final class ChatViewModel: ObservableObject {
     @Published var infoText: String?
     /// Per-conversation thinking effort: nil/"low"/"medium"/"high" (pass 4c).
     @Published var thinkingEffort: String?
+    /// Images staged in the composer, not yet sent (pass 4d).
+    @Published var pendingAttachments: [PendingAttachment] = []
 
     /// Sequential execution of the tool calls of one assistant turn.
     private var toolQueue: [String] = []
@@ -158,8 +162,12 @@ final class ChatViewModel: ObservableObject {
                         )
                     }
                 }
-                if m.role == "user" || m.role == "assistant", !m.content.isEmpty {
-                    newRows.append(ChatRow(id: m.id, role: m.role, text: m.content))
+                let atts = AttachmentCodec.parse(m.attachmentsJson)
+                if m.role == "user" || m.role == "assistant",
+                   !m.content.isEmpty || !atts.isEmpty {
+                    newRows.append(
+                        ChatRow(id: m.id, role: m.role, text: m.content, attachments: atts)
+                    )
                 }
                 if m.role == "tool" {
                     // Tool result text is visible inside its card; skip row.
@@ -297,7 +305,8 @@ final class ChatViewModel: ObservableObject {
                 for msg in deletion.messages {
                     _ = try? core.appendMessage(
                         conversationId: newID, role: msg.role,
-                        content: msg.content, toolCallId: nil
+                        content: msg.content, toolCallId: nil,
+                        attachmentsJson: nil
                     )
                 }
                 loadConversations()
@@ -406,10 +415,21 @@ final class ChatViewModel: ObservableObject {
 
     func send(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isGenerating else { return }
+        guard !text.isEmpty || hasReadyAttachments, !isGenerating, !isEncodingAttachments
+        else { return }
+
+        let ready = pendingAttachments.compactMap { pending in
+            pending.dataUrl.map { (id: pending.id, dataUrl: $0) }
+        }
+        pendingAttachments = []
 
         Haptics.impact(.medium)
-        rows.append(ChatRow(id: UUID().uuidString, role: "user", text: text))
+        rows.append(
+            ChatRow(
+                id: UUID().uuidString, role: "user", text: text,
+                attachments: ready.map { ChatAttachment(id: $0.id, dataUrl: $0.dataUrl) }
+            )
+        )
         appendStreamPlaceholder()
         isGenerating = true
         errorText = nil
@@ -429,8 +449,53 @@ final class ChatViewModel: ObservableObject {
             userText: text,
             toolsEnabled: tools,
             thinking: thinkingEffort,
+            attachmentsJson: AttachmentCodec.json(ready),
             callbacks: callbacks
         )
+    }
+
+    // MARK: - attachments (pass 4d)
+
+    var hasReadyAttachments: Bool {
+        pendingAttachments.contains { $0.dataUrl != nil }
+    }
+
+    var isEncodingAttachments: Bool {
+        pendingAttachments.contains { $0.isEncoding }
+    }
+
+    /// Downscale + encode in the background; the staged placeholder shows a
+    /// spinner and drops itself if the source cannot be decoded.
+    func stageImage(_ data: Data) {
+        let id = UUID().uuidString
+        let thumb = AttachmentCodec.thumbnail(from: data)
+        pendingAttachments.append(
+            PendingAttachment(id: id, dataUrl: nil, thumb: thumb, isEncoding: true)
+        )
+        Task.detached(priority: .userInitiated) {
+            let url = AttachmentCodec.imageDataUrl(from: data)
+            await MainActor.run {
+                guard let idx = self.pendingAttachments.firstIndex(where: { $0.id == id })
+                else { return }
+                if let url {
+                    self.pendingAttachments[idx].dataUrl = url
+                    self.pendingAttachments[idx].isEncoding = false
+                } else {
+                    self.pendingAttachments.remove(at: idx)
+                }
+            }
+        }
+    }
+
+    func removePendingAttachment(id: String) {
+        pendingAttachments.removeAll { $0.id == id }
+    }
+
+    func pasteImageFromClipboard() {
+        guard let image = UIPasteboard.general.image else { return }
+        let data = image.jpegData(compressionQuality: 0.95)
+            ?? image.pngData()
+        if let data { stageImage(data) }
     }
 
     private func appendStreamPlaceholder() {
@@ -689,7 +754,8 @@ final class ChatViewModel: ObservableObject {
             let content = "exit code: \(result.exitCode)\n\n\(result.output)"
             _ = try? core.appendMessage(
                 conversationId: convID, role: "tool",
-                content: content, toolCallId: result.id
+                content: content, toolCallId: result.id,
+                attachmentsJson: nil
             )
         }
         toolResults = []

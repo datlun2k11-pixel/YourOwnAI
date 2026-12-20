@@ -3,6 +3,7 @@
 // chip, Send (morphs into Stop while streaming). Attach (+), thinking toggle
 // and context chip land in later milestones so no control is ever inert.
 
+import PhotosUI
 import SwiftUI
 
 struct ComposerView: View {
@@ -11,9 +12,16 @@ struct ComposerView: View {
     var onSubmit: () -> Void
     var onSwitchModel: () -> Void
     @AppStorage("yoa.askBeforeRun.v1") private var askBeforeRun = true
+    @State private var photoItems: [PhotosPickerItem] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if !model.pendingAttachments.isEmpty {
+                attachmentStrip
+            }
+            if showsVisionWarning {
+                visionWarning
+            }
             messageField
             toolbarRow
         }
@@ -25,6 +33,17 @@ struct ComposerView: View {
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 8)
+        .onChange(of: photoItems) { items in
+            guard !items.isEmpty else { return }
+            for item in items {
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        model.stageImage(data)
+                    }
+                }
+            }
+            photoItems = []
+        }
     }
 
     private var messageField: some View {
@@ -40,6 +59,7 @@ struct ComposerView: View {
     private var toolbarRow: some View {
         HStack(spacing: 6) {
             modelPill
+            photosPicker
             Spacer(minLength: 4)
             approvalChip
             if model.effectiveCaps.thinking {
@@ -49,6 +69,99 @@ struct ComposerView: View {
         }
         .padding(.horizontal, 6)
         .padding(.bottom, 4)
+    }
+
+    // MARK: - attachments (pass 4d)
+
+    private var attachmentStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(model.pendingAttachments) { pending in
+                    stagedCell(pending)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+        }
+        .frame(height: 76)
+    }
+
+    private func stagedCell(_ pending: PendingAttachment) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if let thumb = pending.thumb {
+                    Image(uiImage: thumb)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Color(.tertiarySystemFill)
+                    Image(systemName: "photo")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 60, height: 60)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color(.systemGray4).opacity(0.6), lineWidth: 0.5)
+            )
+            if pending.isEncoding {
+                ProgressView()
+                    .scaleEffect(0.8)
+                    .frame(width: 60, height: 60)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+            Button {
+                Haptics.impact(.light)
+                model.removePendingAttachment(id: pending.id)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 17))
+                    .foregroundStyle(.white, Color(.systemGray))
+                    .background(Circle().fill(Color.black.opacity(0.45)))
+            }
+            .offset(x: 6, y: -6)
+        }
+        .transition(.scale.combined(with: .opacity))
+        .accessibilityLabel("Attached image")
+    }
+
+    private var showsVisionWarning: Bool {
+        !model.pendingAttachments.isEmpty && !model.effectiveCaps.vision
+    }
+
+    private var visionWarning: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            Text("This model can't read images")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Button("Switch model") {
+                Haptics.impact(.light)
+                onSwitchModel()
+            }
+            .font(.caption.weight(.semibold))
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+    }
+
+    private var photosPicker: some View {
+        PhotosPicker(selection: $photoItems, maxSelectionCount: 6, matching: .images) {
+            Image(systemName: "plus.circle")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 36, height: 36)
+                .background(Color(.secondarySystemFill), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
+        .disabled(model.isGenerating)
+        .accessibilityLabel("Add photos")
     }
 
     // MARK: - left cluster
@@ -141,7 +254,9 @@ struct ComposerView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.isGenerating
+        (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || model.hasReadyAttachments)
+            && !model.isGenerating && !model.isEncodingAttachments
     }
 
     // MARK: - thinking mode (pass 4c)

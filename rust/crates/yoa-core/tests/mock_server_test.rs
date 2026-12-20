@@ -107,7 +107,7 @@ async fn tool_round_trip_produces_valid_second_request() {
 
     let db = temp_db();
     let conv = db.create_conversation(None).unwrap();
-    db.append_message(&conv, "user", "check cpu and disk", None, None, None)
+    db.append_message(&conv, "user", "check cpu and disk", None, None, None, None)
         .unwrap();
 
     // Turn 1: model asks for two parallel tool calls.
@@ -148,7 +148,7 @@ async fn tool_round_trip_produces_valid_second_request() {
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    db.append_message(&conv, "assistant", "", Some(&calls_json), None, None)
+    db.append_message(&conv, "assistant", "", Some(&calls_json), None, None, None)
         .unwrap();
     db.append_message(
         &conv,
@@ -156,6 +156,7 @@ async fn tool_round_trip_produces_valid_second_request() {
         "exit code: 0\n\nLinux ...",
         None,
         Some("call_a"),
+        None,
         None,
     )
     .unwrap();
@@ -165,6 +166,7 @@ async fn tool_round_trip_produces_valid_second_request() {
         "exit code: 0\n\nFilesystem ...",
         None,
         Some("call_b"),
+        None,
         None,
     )
     .unwrap();
