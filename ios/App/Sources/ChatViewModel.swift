@@ -39,11 +39,27 @@ struct SidebarConversation: Identifiable, Equatable {
     var updatedAt: Double
     var pinned: Bool
     var messageCount: Int
+    var profileID: String?
+    var model: String?
 
     static func == (lhs: SidebarConversation, rhs: SidebarConversation) -> Bool {
         lhs.id == rhs.id && lhs.title == rhs.title && lhs.pinned == rhs.pinned
             && lhs.updatedAt == rhs.updatedAt && lhs.messageCount == rhs.messageCount
+            && lhs.profileID == rhs.profileID && lhs.model == rhs.model
     }
+}
+
+/// Per-conversation model pin (pass 4 switcher).
+struct ModelOverride: Equatable {
+    let profileID: String
+    let model: String
+}
+
+/// What the composer model pill displays.
+struct EffectiveModelPill: Equatable {
+    let profileID: String
+    let profileName: String
+    let model: String
 }
 
 /// A conversation staged for deletion; restored in full on Undo.
@@ -65,6 +81,11 @@ final class ChatViewModel: ObservableObject {
     @Published var pendingDeletion: PendingDeletion?
     @Published var toolCards: [String: ToolCardState] = [:]
     @Published var toolAwaitingApproval: ToolApproval?
+    /// Model pin of the loaded conversation (nil → follow app default).
+    @Published var conversationModelOverride: ModelOverride?
+    /// Override chosen before the conversation exists (new chat); applied on
+    /// first send and persisted once the conversation id is known.
+    @Published var pendingModelOverride: ModelOverride?
 
     /// Sequential execution of the tool calls of one assistant turn.
     private var toolQueue: [String] = []
@@ -90,9 +111,12 @@ final class ChatViewModel: ObservableObject {
         toolQueue = []
         toolResults = []
         toolRounds = 0
+        conversationModelOverride = nil
+        pendingModelOverride = nil
         guard let id = conversationID else { return }
         Task {
-            let msgs = try? YoaCoreService.shared.core.getMessages(conversationId: id)
+            let core = YoaCoreService.shared.core
+            let msgs = try? core.getMessages(conversationId: id)
             var newRows: [ChatRow] = []
             for m in msgs ?? [] {
                 if m.role == "toolcall-placeholder" { continue }
@@ -113,6 +137,11 @@ final class ChatViewModel: ObservableObject {
                 }
             }
             rows = newRows
+            if let summary = try? core.listConversations().first(where: { $0.id == id }) {
+                if let pid = summary.profileId, let model = summary.model {
+                    conversationModelOverride = ModelOverride(profileID: pid, model: model)
+                }
+            }
         }
     }
 
@@ -150,6 +179,8 @@ final class ChatViewModel: ObservableObject {
         toolResults = []
         toolRounds = 0
         toolAwaitingApproval = nil
+        conversationModelOverride = nil
+        pendingModelOverride = nil
     }
 
     // MARK: - conversation management (M2)
@@ -160,7 +191,8 @@ final class ChatViewModel: ObservableObject {
             conversations = (list ?? []).map { s in
                 SidebarConversation(
                     id: s.id, title: s.title, createdAt: s.createdAt,
-                    updatedAt: s.updatedAt, pinned: s.pinned, messageCount: Int(s.messageCount)
+                    updatedAt: s.updatedAt, pinned: s.pinned, messageCount: Int(s.messageCount),
+                    profileID: s.profileId, model: s.model
                 )
             }
         }
@@ -293,6 +325,47 @@ final class ChatViewModel: ObservableObject {
 
     // MARK: - sending
 
+    /// The provider profile + model the next turn uses, honoring the
+    /// per-conversation pin (or the pending pin chosen on a new chat).
+    func resolveEffectiveProfile() -> (profile: YoaProfile, modelOverride: String?) {
+        let store = ProfileStore.shared
+        let override = pendingModelOverride ?? conversationModelOverride
+        if let override, let profile = store.profiles.first(where: { $0.id == override.profileID }) {
+            return (profile, override.model)
+        }
+        return (store.activeProfile ?? .makeDefault(), nil)
+    }
+
+    var effectiveModelPill: EffectiveModelPill {
+        let (profile, modelOverride) = resolveEffectiveProfile()
+        return EffectiveModelPill(
+            profileID: profile.id,
+            profileName: profile.name,
+            model: modelOverride ?? profile.model
+        )
+    }
+
+    /// Pin the current conversation (or the next new chat) to a model.
+    func setConversationModel(profileID: String, modelID: String) {
+        let override = ModelOverride(profileID: profileID, model: modelID)
+        pendingModelOverride = nil
+        guard let id = conversationID else {
+            pendingModelOverride = override
+            return
+        }
+        conversationModelOverride = override
+        if let idx = conversations.firstIndex(where: { $0.id == id }) {
+            conversations[idx].profileID = profileID
+            conversations[idx].model = modelID
+        }
+        let core = YoaCoreService.shared.core
+        Task {
+            try? core.setConversationModel(
+                conversationId: id, profileId: profileID, model: modelID
+            )
+        }
+    }
+
     func send(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isGenerating else { return }
@@ -303,17 +376,13 @@ final class ChatViewModel: ObservableObject {
         isGenerating = true
         errorText = nil
 
-        guard let profile = ProfileStore.shared.activeProfile else {
-            fail("No provider profile configured — open Settings.")
-            return
-        }
-
+        let (profile, modelOverride) = resolveEffectiveProfile()
         let callbacks = makeCallbacks()
         let core = YoaCoreService.shared.core
         let tools = AppSettings.sandboxToolsEnabled
         toolRounds = 0
         streamHandle = core.chatStream(
-            profile: ProfileStore.shared.ffiComposedProfile(profile),
+            profile: ProfileStore.shared.ffiComposedProfile(profile, modelOverride: modelOverride),
             conversationId: conversationID,
             userText: text,
             toolsEnabled: tools,
@@ -384,6 +453,17 @@ final class ChatViewModel: ObservableObject {
         }
         if conversationID == nil {
             conversationID = payload["conversation_id"] as? String
+            if let id = conversationID, let pending = pendingModelOverride {
+                // Persist the pre-send model pin to the fresh conversation.
+                conversationModelOverride = pending
+                pendingModelOverride = nil
+                let core = YoaCoreService.shared.core
+                Task {
+                    try? core.setConversationModel(
+                        conversationId: id, profileId: pending.profileID, model: pending.model
+                    )
+                }
+            }
         }
         let messageID = payload["message_id"] as? String ?? UUID().uuidString
         if let idx = rows.indices.last, rows[idx].isStreaming {
@@ -543,7 +623,7 @@ final class ChatViewModel: ObservableObject {
             errorText = "Stopped after \(maxToolRounds) tool rounds to avoid loops."
             return
         }
-        guard let profile = ProfileStore.shared.activeProfile else {
+        guard ProfileStore.shared.activeProfile != nil else {
             fail("No provider profile configured.")
             return
         }
@@ -559,8 +639,9 @@ final class ChatViewModel: ObservableObject {
         appendStreamPlaceholder()
         isGenerating = true
         errorText = nil
+        let (profile, modelOverride) = resolveEffectiveProfile()
         streamHandle = core.continueStream(
-            profile: ProfileStore.shared.ffiComposedProfile(profile),
+            profile: ProfileStore.shared.ffiComposedProfile(profile, modelOverride: modelOverride),
             conversationId: convID,
             toolsEnabled: AppSettings.sandboxToolsEnabled,
             callbacks: makeCallbacks()

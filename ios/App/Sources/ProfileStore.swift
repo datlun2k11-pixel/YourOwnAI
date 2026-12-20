@@ -117,9 +117,13 @@ final class ProfileStore: ObservableObject {
     }
 
     /// ffi profile with the active persona's instructions and (when enabled)
-    /// memory facts composed into the system prompt.
-    func ffiComposedProfile(_ profile: YoaProfile) -> ProviderProfile {
+    /// memory facts composed into the system prompt. `modelOverride` swaps in
+    /// the per-conversation model pin (pass 4).
+    func ffiComposedProfile(_ profile: YoaProfile, modelOverride: String? = nil) -> ProviderProfile {
         var p = ffiProfile(profile)
+        if let modelOverride, !modelOverride.isEmpty {
+            p.model = modelOverride
+        }
         var parts: [String] = []
         if let composed = PersonaStore.composeSystemPrompt(
             profile: profile, persona: PersonaStore.shared.activePersona

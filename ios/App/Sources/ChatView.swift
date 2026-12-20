@@ -8,13 +8,18 @@ struct ChatView: View {
     @ObservedObject private var store = ProfileStore.shared
     @State private var draft = ""
     @State private var showSettings = false
-    @FocusState private var inputFocused: Bool
+    @State private var showModelSwitcher = false
 
     var body: some View {
         VStack(spacing: 0) {
             messageList
             errorBanner
-            inputBar
+            ComposerView(
+                model: model,
+                draft: $draft,
+                onSubmit: submit,
+                onSwitchModel: { showModelSwitcher = true }
+            )
         }
         .scaleEffect(showSettings ? 0.94 : 1)
         .clipShape(RoundedRectangle(cornerRadius: showSettings ? 24 : 0))
@@ -25,6 +30,12 @@ struct ChatView: View {
                 .settingsSheetChrome()
                 .presentationDetents([.large])
                 .presentationDragIndicator(.hidden)
+        }
+        .sheet(isPresented: $showModelSwitcher) {
+            ModelSwitcherSheet(model: model) {
+                showModelSwitcher = false
+                showSettings = true
+            }
         }
         .navigationTitle(navTitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -140,44 +151,6 @@ struct ChatView: View {
             .padding(.horizontal, 16)
             .accessibilityLabel("Error: \(error)")
         }
-    }
-
-    private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("Message", text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 18)
-                        .fill(Color(.secondarySystemBackground))
-                )
-                .focused($inputFocused)
-                .submitLabel(.send)
-                .onSubmit { submit() }
-
-            if model.isGenerating {
-                Button(action: model.stop) {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 30))
-                        .foregroundStyle(.red)
-                }
-                .accessibilityLabel("Stop generating")
-                .transition(.scale.combined(with: .opacity))
-            } else {
-                Button(action: submit) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 30))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.tint)
-                }
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Send message")
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.bar)
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: model.isGenerating)
     }
 
     private var personaMenu: some View {
