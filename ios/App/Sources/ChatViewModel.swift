@@ -418,16 +418,19 @@ final class ChatViewModel: ObservableObject {
         guard !text.isEmpty || hasReadyAttachments, !isGenerating, !isEncodingAttachments
         else { return }
 
-        let ready = pendingAttachments.compactMap { pending in
-            pending.dataUrl.map { (id: pending.id, dataUrl: $0) }
-        }
+        let ready = pendingAttachments
         pendingAttachments = []
 
         Haptics.impact(.medium)
         rows.append(
             ChatRow(
                 id: UUID().uuidString, role: "user", text: text,
-                attachments: ready.map { ChatAttachment(id: $0.id, dataUrl: $0.dataUrl) }
+                attachments: ready.map {
+                    ChatAttachment(
+                        id: $0.id, kind: $0.kind, dataUrl: $0.dataUrl ?? "",
+                        name: $0.name, text: $0.text
+                    )
+                }
             )
         )
         appendStreamPlaceholder()
@@ -489,6 +492,58 @@ final class ChatViewModel: ObservableObject {
 
     func removePendingAttachment(id: String) {
         pendingAttachments.removeAll { $0.id == id }
+    }
+
+    /// Stages an extracted-text document (PDF text layer). Scanned PDFs are
+    /// rejected here with an info notice when the model has no vision cap.
+    func stageDocument(name: String, text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let trimmed = text.count > FileAttachment.maxPdfChars
+            ? String(text.prefix(FileAttachment.maxPdfChars)) + "\n…(truncated)"
+            : text
+        pendingAttachments.append(
+            PendingAttachment(
+                id: UUID().uuidString, kind: "document", name: name,
+                text: trimmed, isEncoding: false
+            )
+        )
+    }
+
+    /// Handles one picked/attached file URL (security-scoped): images reuse
+    /// the image pipeline, PDFs take text or page images, videos become
+    /// keyframes. `visionAllowed` is false for models without the vision cap.
+    func stageFile(at url: URL, visionAllowed: Bool) {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+
+        switch url.pathExtension.lowercased() {
+        case "jpg", "jpeg", "png", "heic", "webp", "gif", "bmp", "tiff":
+            if let data = try? Data(contentsOf: url) { stageImage(data) }
+        case "pdf":
+            let result = FileAttachment.pdf(at: url, visionAllowed: visionAllowed)
+            if let text = result.text {
+                stageDocument(name: url.lastPathComponent, text: text)
+            } else if result.isScanned {
+                if visionAllowed {
+                    for data in result.pageImages { stageImage(data) }
+                    infoText = "Scanned PDF attached as page images."
+                } else {
+                    infoText = "Scanned PDF needs a vision model — switch model to attach it."
+                }
+            } else {
+                infoText = "Could not read text from that PDF."
+            }
+        case "mov", "mp4", "m4v", "avi", "webm":
+            let frames = FileAttachment.videoKeyframesData(at: url)
+            if frames.isEmpty {
+                infoText = "Could not read frames from that video."
+            } else {
+                for data in frames { stageImage(data) }
+                infoText = "Attached \(frames.count) video keyframes."
+            }
+        default:
+            infoText = "Unsupported file type: \(url.pathExtension)."
+        }
     }
 
     func pasteImageFromClipboard() {

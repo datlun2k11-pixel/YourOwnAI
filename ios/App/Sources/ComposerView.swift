@@ -3,8 +3,8 @@
 // chip, Send (morphs into Stop while streaming). Attach (+), thinking toggle
 // and context chip land in later milestones so no control is ever inert.
 
-import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ComposerView: View {
     @ObservedObject var model: ChatViewModel
@@ -12,7 +12,9 @@ struct ComposerView: View {
     var onSubmit: () -> Void
     var onSwitchModel: () -> Void
     @AppStorage("yoa.askBeforeRun.v1") private var askBeforeRun = true
-    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showPhotoLibrary = false
+    @State private var showCamera = false
+    @State private var showFileImporter = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -33,16 +35,25 @@ struct ComposerView: View {
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 8)
-        .onChange(of: photoItems) { items in
-            guard !items.isEmpty else { return }
-            for item in items {
-                Task {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        model.stageImage(data)
-                    }
-                }
+        .sheet(isPresented: $showPhotoLibrary) {
+            PhotoLibraryPicker { dataList in
+                for data in dataList { model.stageImage(data) }
             }
-            photoItems = []
+        }
+        .sheet(isPresented: $showCamera) {
+            CameraPicker { data in
+                model.stageImage(data)
+            }
+            .ignoresSafeArea()
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.image, .pdf, .movie],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                model.stageFile(at: url, visionAllowed: model.effectiveCaps.vision)
+            }
         }
     }
 
@@ -59,7 +70,7 @@ struct ComposerView: View {
     private var toolbarRow: some View {
         HStack(spacing: 6) {
             modelPill
-            photosPicker
+            attachMenu
             Spacer(minLength: 4)
             approvalChip
             if model.effectiveCaps.thinking {
@@ -89,10 +100,25 @@ struct ComposerView: View {
     private func stagedCell(_ pending: PendingAttachment) -> some View {
         ZStack(alignment: .topTrailing) {
             Group {
-                if let thumb = pending.thumb {
+                if pending.kind == "document" {
+                    VStack(spacing: 3) {
+                        Image(systemName: "doc.text.fill")
+                            .font(.system(size: 17))
+                            .foregroundStyle(.tint)
+                        Text(pending.name ?? "file")
+                            .font(.system(size: 8))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 3)
+                    }
+                    .frame(width: 60, height: 60)
+                    .background(Color(.tertiarySystemFill))
+                } else if let thumb = pending.thumb {
                     Image(uiImage: thumb)
                         .resizable()
                         .scaledToFill()
+                        .frame(width: 60, height: 60)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                 } else {
                     Color(.tertiarySystemFill)
                     Image(systemName: "photo")
@@ -149,8 +175,31 @@ struct ComposerView: View {
         .padding(.top, 8)
     }
 
-    private var photosPicker: some View {
-        PhotosPicker(selection: $photoItems, maxSelectionCount: 6, matching: .images) {
+    private var attachMenu: some View {
+        Menu {
+            Button {
+                showPhotoLibrary = true
+            } label: {
+                Label("Photo Library", systemImage: "photo.on.rectangle")
+            }
+            if CameraPicker.isAvailable {
+                Button {
+                    showCamera = true
+                } label: {
+                    Label("Camera", systemImage: "camera")
+                }
+            }
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("Files (image, PDF, video)", systemImage: "folder")
+            }
+            Button {
+                model.pasteImageFromClipboard()
+            } label: {
+                Label("Paste Image", systemImage: "doc.on.clipboard")
+            }
+        } label: {
             Image(systemName: "plus.circle")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -158,10 +207,9 @@ struct ComposerView: View {
                 .background(Color(.secondarySystemFill), in: Circle())
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
         .frame(minHeight: 44)
         .disabled(model.isGenerating)
-        .accessibilityLabel("Add photos")
+        .accessibilityLabel("Attach image, file or camera capture")
     }
 
     // MARK: - left cluster

@@ -107,5 +107,12 @@ testing happens on real devices via unsigned IPA artifacts).
   `messages.attachments_json` column and re-sent to the API as OpenAI content
   parts (`image_url`); thumbnails render in the user bubble; send is gated
   while encoding; a "This model can't read images — Switch model" warning
-  appears when the pinned model lacks the vision cap. Camera capture, PDF
-  text, and video keyframes come later in 4d.
+  appears when the pinned model lacks the vision cap.
+- **4d continued (files)** — the attach button is now a menu: Photo Library
+  (PHPicker sheet, up to 6), Camera (device only), Files (image / PDF /
+  video via fileImporter), Paste Image. PDFs are read with PDFKit: text
+  layer (≤12k chars) ships as a `document` attachment rendered as an
+  `Attached file <name>` text part; scanned PDFs render up to 4 page images
+  when the model has vision (info notice otherwise); videos are sampled
+  into 8 keyframes staged as images. Unsupported types surface an info
+  notice instead of failing silently.

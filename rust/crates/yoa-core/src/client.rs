@@ -116,8 +116,27 @@ fn message_content(m: &ChatMessage) -> Value {
         .filter(|i| i.get("kind").and_then(|k| k.as_str()) == Some("image"))
         .filter_map(|i| i.get("dataUrl").and_then(|u| u.as_str()))
         .collect();
+    let doc_parts: Vec<String> = items
+        .iter()
+        .filter(|i| i.get("kind").and_then(|k| k.as_str()) == Some("document"))
+        .filter_map(|i| {
+            let text = i.get("text").and_then(|t| t.as_str())?;
+            let name = i.get("name").and_then(|n| n.as_str()).unwrap_or("file");
+            Some(format!("Attached file {name}:\n{text}"))
+        })
+        .collect();
     if image_urls.is_empty() {
-        return json!(m.content);
+        if doc_parts.is_empty() {
+            return json!(m.content);
+        }
+        let mut parts = Vec::new();
+        if !m.content.is_empty() {
+            parts.push(json!({"type": "text", "text": m.content}));
+        }
+        for text in doc_parts {
+            parts.push(json!({"type": "text", "text": text}));
+        }
+        return Value::Array(parts);
     }
     let mut parts = Vec::new();
     if !m.content.is_empty() {
@@ -125,6 +144,9 @@ fn message_content(m: &ChatMessage) -> Value {
     }
     for url in image_urls {
         parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+    }
+    for text in doc_parts {
+        parts.push(json!({"type": "text", "text": text}));
     }
     Value::Array(parts)
 }
@@ -1387,5 +1409,19 @@ mod tests {
         let m = cm("user", "plain", None, None, 1.0);
         let msgs = api_messages(&[m], None);
         assert!(msgs[0]["content"].is_string());
+    }
+
+    #[test]
+    fn api_messages_document_attachments_become_text_parts() {
+        let mut m = cm("user", "summarize", None, None, 1.0);
+        m.attachments_json =
+            Some(r#"[{"kind":"document","name":"notes.pdf","text":"line one"}]"#.into());
+        let msgs = api_messages(&[m], None);
+        let content = msgs[0]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "summarize");
+        assert_eq!(content[1]["type"], "text");
+        assert_eq!(content[1]["text"], "Attached file notes.pdf:\nline one");
     }
 }

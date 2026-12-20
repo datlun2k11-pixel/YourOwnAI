@@ -250,11 +250,11 @@ struct MessageBubble: View {
                     if !row.attachments.isEmpty {
                         HStack(spacing: 6) {
                             ForEach(row.attachments, id: \.id) { attachment in
-                                AttachmentThumbView(dataUrl: attachment.dataUrl)
+                                AttachmentThumbView(attachment: attachment)
                             }
                         }
                         .accessibilityLabel(
-                            "\(row.attachments.count) attached image\(row.attachments.count == 1 ? "" : "s")"
+                            "\(row.attachments.count) attached file\(row.attachments.count == 1 ? "" : "s")"
                         )
                     }
                     if !row.text.isEmpty {
