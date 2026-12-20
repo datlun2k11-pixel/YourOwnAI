@@ -130,6 +130,66 @@ impl YoaCore {
         self.runtime.block_on(client::fetch_models(&profile))
     }
 
+    // ---- model cache (pass 4) ----
+
+    /// Fetch /models and diff against the cache. Returns the added/removed
+    /// ids so Swift can badge "New" models and announce the diff. Blocks the
+    /// calling thread — Swift must call from a background task.
+    pub fn refresh_models(
+        &self,
+        profile: ProviderProfile,
+    ) -> Result<storage::ModelRefreshResult, YoaError> {
+        let db = Arc::clone(&self.db);
+        self.runtime.block_on(async move {
+            let entries = client::fetch_model_entries(&profile).await?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let pairs: Vec<(String, Option<String>)> =
+                entries.into_iter().map(|e| (e.id, e.owned_by)).collect();
+            db.apply_models_snapshot(&profile.id, &pairs, now)
+        })
+    }
+
+    pub fn list_cached_models(
+        &self,
+        profile_id: String,
+    ) -> Result<Vec<storage::CachedModel>, YoaError> {
+        self.db.list_cached_models(&profile_id)
+    }
+
+    pub fn mark_models_seen(&self, profile_id: String) -> Result<(), YoaError> {
+        self.db.mark_models_seen(&profile_id)
+    }
+
+    pub fn last_models_refresh(&self, profile_id: String) -> f64 {
+        self.db.last_models_refresh(&profile_id)
+    }
+
+    pub fn model_capabilities(
+        &self,
+        profile_id: String,
+        model: String,
+    ) -> Result<storage::ModelCaps, YoaError> {
+        self.db.model_caps(&profile_id, &model)
+    }
+
+    /// Per-model user overrides; `None` fields keep the current value
+    /// (heuristic default when unset). `context_window` 0 = unknown.
+    pub fn set_model_capabilities(
+        &self,
+        profile_id: String,
+        model: String,
+        vision: Option<bool>,
+        thinking: Option<bool>,
+        tools: Option<bool>,
+        context_window: Option<u32>,
+    ) -> Result<(), YoaError> {
+        self.db
+            .set_model_caps(&profile_id, &model, vision, thinking, tools, context_window)
+    }
+
     // ---- conversation management (Swift-facing CRUD) ----
 
     pub fn create_conversation(&self, title: Option<String>) -> Result<String, YoaError> {

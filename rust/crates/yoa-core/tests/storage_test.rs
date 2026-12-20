@@ -135,3 +135,145 @@ fn conversation_model_override_survives_reopen() {
     assert_eq!(s.model.as_deref(), Some("m1"));
     let _ = std::fs::remove_file(&path);
 }
+
+// ---------- model cache (pass 4) ----------
+
+use yoa_core::storage::ModelCaps;
+
+fn entries(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+    pairs
+        .iter()
+        .map(|(id, owner)| (id.to_string(), Some(owner.to_string())))
+        .collect()
+}
+
+#[test]
+fn models_snapshot_diffs_added_and_removed() {
+    let db = temp_db();
+    db.apply_models_snapshot("p", &entries(&[("m1", "org"), ("m2", "org")]), 100.0)
+        .unwrap();
+
+    // m2 removed, m3 added, m1 unchanged
+    let r = db
+        .apply_models_snapshot("p", &entries(&[("m1", "org"), ("m3", "org")]), 200.0)
+        .unwrap();
+    assert_eq!(r.added, vec!["m3".to_string()]);
+    assert_eq!(r.removed, vec!["m2".to_string()]);
+    assert_eq!(r.total, 2);
+
+    let cached = db.list_cached_models("p").unwrap();
+    let m2 = cached.iter().find(|m| m.id == "m2").unwrap();
+    assert!(m2.unavailable);
+    let m1 = cached.iter().find(|m| m.id == "m1").unwrap();
+    assert!(!m1.unavailable);
+
+    // re-adding m2 clears the unavailable flag
+    db.apply_models_snapshot(
+        "p",
+        &entries(&[("m1", "org"), ("m2", "org"), ("m3", "org")]),
+        300.0,
+    )
+    .unwrap();
+    let cached = db.list_cached_models("p").unwrap();
+    assert!(cached.iter().all(|m| !m.unavailable));
+}
+
+#[test]
+fn models_new_flag_set_on_first_appearance_and_cleared_by_mark_seen() {
+    let db = temp_db();
+    db.apply_models_snapshot("p", &entries(&[("m1", "org")]), 100.0)
+        .unwrap();
+    assert!(db.list_cached_models("p").unwrap()[0].is_new);
+    db.mark_models_seen("p").unwrap();
+    assert!(!db.list_cached_models("p").unwrap()[0].is_new);
+
+    // a model that already existed is not re-flagged on refresh
+    db.apply_models_snapshot("p", &entries(&[("m1", "org"), ("m2", "org")]), 200.0)
+        .unwrap();
+    let cached = db.list_cached_models("p").unwrap();
+    let m1 = cached.iter().find(|m| m.id == "m1").unwrap();
+    let m2 = cached.iter().find(|m| m.id == "m2").unwrap();
+    assert!(!m1.is_new);
+    assert!(m2.is_new);
+}
+
+#[test]
+fn models_cache_is_per_profile() {
+    let db = temp_db();
+    db.apply_models_snapshot("p1", &entries(&[("shared", "org")]), 100.0)
+        .unwrap();
+    db.apply_models_snapshot("p2", &entries(&[("other", "org")]), 100.0)
+        .unwrap();
+    assert_eq!(db.list_cached_models("p1").unwrap().len(), 1);
+    assert_eq!(db.list_cached_models("p2").unwrap().len(), 1);
+}
+
+#[test]
+fn last_models_refresh_tracks_fetch_time() {
+    let db = temp_db();
+    assert_eq!(db.last_models_refresh("p"), 0.0);
+    db.apply_models_snapshot("p", &entries(&[("m1", "org")]), 1234.5)
+        .unwrap();
+    assert_eq!(db.last_models_refresh("p"), 1234.5);
+}
+
+#[test]
+fn capability_heuristics() {
+    let (vision, thinking) = yoa_core::storage::caps_for("qwen2.5-vl-72b");
+    assert!(vision);
+    assert!(!thinking);
+    let (vision, thinking) = yoa_core::storage::caps_for("deepseek-r1-distill");
+    assert!(thinking);
+    let (vision, _) = yoa_core::storage::caps_for("gpt-4o-mini");
+    assert!(vision);
+    let (vision, thinking) = yoa_core::storage::caps_for("llama-3.1-8b");
+    assert!(!vision && !thinking);
+}
+
+#[test]
+fn model_caps_overrides_beat_heuristics() {
+    let db = temp_db();
+    // heuristic: no vision for llama-3.1-8b
+    let caps = db.model_caps("p", "llama-3.1-8b").unwrap();
+    assert!(!caps.vision);
+    assert!(caps.tools);
+    assert_eq!(caps.context_window, 0);
+
+    db.set_model_caps(
+        "p",
+        "llama-3.1-8b",
+        Some(true),
+        None,
+        Some(false),
+        Some(131072),
+    )
+    .unwrap();
+    let caps = db.model_caps("p", "llama-3.1-8b").unwrap();
+    assert!(caps.vision);
+    assert!(!caps.tools);
+    assert_eq!(caps.context_window, 131072);
+
+    // partial update keeps previous overrides
+    db.set_model_caps("p", "llama-3.1-8b", None, Some(true), None, None)
+        .unwrap();
+    let caps = db.model_caps("p", "llama-3.1-8b").unwrap();
+    assert!(caps.vision);
+    assert!(caps.thinking);
+    assert!(!caps.tools);
+    assert_eq!(caps.context_window, 131072);
+
+    // per-profile isolation
+    let caps = db.model_caps("other", "llama-3.1-8b").unwrap();
+    assert!(!caps.vision);
+}
+
+#[test]
+fn model_caps_default_matches_record() {
+    let caps = ModelCaps {
+        vision: false,
+        thinking: false,
+        tools: true,
+        context_window: 0,
+    };
+    assert!(caps.tools);
+}

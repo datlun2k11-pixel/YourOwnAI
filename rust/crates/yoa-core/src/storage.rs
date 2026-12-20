@@ -44,6 +44,37 @@ pub struct MemoryEntry {
     pub updated_at: f64,
 }
 
+/// One cached /models entry (pass 4). `is_new` = appeared since the user
+/// last looked at the switcher; `unavailable` = disappeared from the latest
+/// listing (kept so conversations pinning it keep working).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CachedModel {
+    pub id: String,
+    pub owned_by: Option<String>,
+    pub fetched_at: f64,
+    pub first_seen_at: f64,
+    pub is_new: bool,
+    pub unavailable: bool,
+}
+
+/// Diff outcome of one refresh against the cache.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModelRefreshResult {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub total: i64,
+}
+
+/// Effective capabilities for a model: heuristic defaults, overridden by
+/// user-set values where present (context_window 0 = unknown).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModelCaps {
+    pub vision: bool,
+    pub thinking: bool,
+    pub tools: bool,
+    pub context_window: u32,
+}
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -106,6 +137,29 @@ impl Db {
         ] {
             let _ = self.conn.lock().unwrap().execute(sql, []);
         }
+        self.conn.lock().unwrap().execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS models_cache (
+                profile_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                owned_by TEXT,
+                fetched_at REAL NOT NULL,
+                first_seen_at REAL NOT NULL,
+                seen INTEGER NOT NULL DEFAULT 0,
+                unavailable INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (profile_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS model_caps (
+                profile_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                vision INTEGER,
+                thinking INTEGER,
+                tools INTEGER,
+                context_window INTEGER,
+                PRIMARY KEY (profile_id, model)
+            );
+            "#,
+        )?;
         Ok(())
     }
 
@@ -235,6 +289,188 @@ impl Db {
             ],
         )?;
         Ok(())
+    }
+
+    // ---- model cache (pass 4) ----
+
+    /// Diff-and-upsert one /models snapshot. New ids arrive with `seen = 0`
+    /// (→ "New" badge); ids missing from the snapshot are flagged
+    /// `unavailable`, never deleted.
+    pub fn apply_models_snapshot(
+        &self,
+        profile_id: &str,
+        entries: &[(String, Option<String>)],
+        now: f64,
+    ) -> Result<ModelRefreshResult, YoaError> {
+        let conn = self.conn.lock().unwrap();
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        for (id, owned_by) in entries {
+            let existing: Option<i64> = conn
+                .query_row(
+                    "SELECT seen FROM models_cache WHERE profile_id = ?1 AND id = ?2",
+                    params![profile_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match existing {
+                Some(_) => {
+                    conn.execute(
+                        "UPDATE models_cache
+                         SET owned_by = ?3, fetched_at = ?4, unavailable = 0
+                         WHERE profile_id = ?1 AND id = ?2",
+                        params![profile_id, id, owned_by, now],
+                    )?;
+                }
+                None => {
+                    conn.execute(
+                        "INSERT INTO models_cache
+                         (profile_id, id, owned_by, fetched_at, first_seen_at, seen, unavailable)
+                         VALUES (?1, ?2, ?3, ?4, ?4, 0, 0)",
+                        params![profile_id, id, owned_by, now],
+                    )?;
+                    added.push(id.clone());
+                }
+            }
+        }
+        let mut stmt =
+            conn.prepare("SELECT id FROM models_cache WHERE profile_id = ?1 AND unavailable = 0")?;
+        let cached_ids: Vec<String> = stmt
+            .query_map(params![profile_id], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let fresh: std::collections::HashSet<&str> =
+            entries.iter().map(|(id, _)| id.as_str()).collect();
+        for id in cached_ids {
+            if !fresh.contains(id.as_str()) {
+                conn.execute(
+                    "UPDATE models_cache SET unavailable = 1 WHERE profile_id = ?1 AND id = ?2",
+                    params![profile_id, id],
+                )?;
+                removed.push(id);
+            }
+        }
+        Ok(ModelRefreshResult {
+            added,
+            removed,
+            total: entries.len() as i64,
+        })
+    }
+
+    pub fn list_cached_models(&self, profile_id: &str) -> Result<Vec<CachedModel>, YoaError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, owned_by, fetched_at, first_seen_at, seen, unavailable
+             FROM models_cache WHERE profile_id = ?1
+             ORDER BY unavailable, id",
+        )?;
+        let rows = stmt
+            .query_map(params![profile_id], |r| {
+                Ok(CachedModel {
+                    id: r.get(0)?,
+                    owned_by: r.get(1)?,
+                    fetched_at: r.get(2)?,
+                    first_seen_at: r.get(3)?,
+                    is_new: r.get::<_, i64>(4)? == 0,
+                    unavailable: r.get::<_, i64>(5)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn mark_models_seen(&self, profile_id: &str) -> Result<(), YoaError> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE models_cache SET seen = 1 WHERE profile_id = ?1",
+            params![profile_id],
+        )?;
+        Ok(())
+    }
+
+    /// Time of the most recent successful refresh for the profile
+    /// (0.0 = never).
+    pub fn last_models_refresh(&self, profile_id: &str) -> f64 {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT MAX(fetched_at) FROM models_cache WHERE profile_id = ?1",
+                params![profile_id],
+                |r| r.get::<_, Option<f64>>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(None)
+            .unwrap_or(0.0)
+    }
+
+    pub fn set_model_caps(
+        &self,
+        profile_id: &str,
+        model: &str,
+        vision: Option<bool>,
+        thinking: Option<bool>,
+        tools: Option<bool>,
+        context_window: Option<u32>,
+    ) -> Result<(), YoaError> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO model_caps (profile_id, model, vision, thinking, tools, context_window)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(profile_id, model) DO UPDATE SET
+               vision = COALESCE(?3, vision),
+               thinking = COALESCE(?4, thinking),
+               tools = COALESCE(?5, tools),
+               context_window = COALESCE(?6, context_window)",
+            params![
+                profile_id,
+                model,
+                vision.map(|b| b as i64),
+                thinking.map(|b| b as i64),
+                tools.map(|b| b as i64),
+                context_window.map(|w| w as i64)
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn model_caps(&self, profile_id: &str, model: &str) -> Result<ModelCaps, YoaError> {
+        let (mut vision, mut thinking) = caps_for(model);
+        let mut tools = true;
+        let mut context_window: u32 = 0;
+        let conn = self.conn.lock().unwrap();
+        if let Ok(row) = conn.query_row(
+            "SELECT vision, thinking, tools, context_window
+             FROM model_caps WHERE profile_id = ?1 AND model = ?2",
+            params![profile_id, model],
+            |r| {
+                Ok((
+                    r.get::<_, Option<i64>>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        ) {
+            if let Some(v) = row.0 {
+                vision = v != 0;
+            }
+            if let Some(t) = row.1 {
+                thinking = t != 0;
+            }
+            if let Some(t) = row.2 {
+                tools = t != 0;
+            }
+            if let Some(w) = row.3 {
+                context_window = w.max(0) as u32;
+            }
+        }
+        Ok(ModelCaps {
+            vision,
+            thinking,
+            tools,
+            context_window,
+        })
     }
 
     // ---- memory engine (M4) ----
@@ -380,6 +616,31 @@ fn autotitle_from(text: &str) -> String {
         title = "New chat".to_string();
     }
     title
+}
+
+/// Editable-by-default capability heuristics (pass 4): model ids containing
+/// vision-ish markers support image input; reasoning-ish markers support a
+/// thinking mode. Users override per model via `set_model_caps`.
+pub fn caps_for(model_id: &str) -> (bool, bool) {
+    let id = model_id.to_ascii_lowercase();
+    let vision = [
+        "vision", "-vl", "vl-", "omni", "4o", "claude-3", "claude-4", "gemini",
+    ]
+    .iter()
+    .any(|m| id.contains(m));
+    let thinking = [
+        "reasoning",
+        "r1",
+        "thinking",
+        "-o1",
+        "o1-",
+        "o3",
+        "qwq",
+        "deepseek-reasoner",
+    ]
+    .iter()
+    .any(|m| id.contains(m));
+    (vision, thinking)
 }
 
 /// RFC4122 v4 UUID from OS randomness (getrandom works on iOS/macOS/Linux).

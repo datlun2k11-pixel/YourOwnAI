@@ -419,13 +419,20 @@ fn assemble_tool_call(
 
 // ---------- models ----------
 
-pub async fn fetch_models(profile: &ProviderProfile) -> Result<Vec<String>, YoaError> {
+/// One /models entry: id plus optional owner metadata.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelEntry {
+    pub id: String,
+    pub owned_by: Option<String>,
+}
+
+pub async fn fetch_model_entries(profile: &ProviderProfile) -> Result<Vec<ModelEntry>, YoaError> {
     profile.validate()?;
     let client = http_client()?;
     let resp = client
         .get(profile.models_url())
         .bearer_auth(&profile.api_key)
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(10))
         .send()
         .await
         .map_err(|e| YoaError::Network(e.to_string()))?;
@@ -443,18 +450,32 @@ pub async fn fetch_models(profile: &ProviderProfile) -> Result<Vec<String>, YoaE
     let v: Value =
         serde_json::from_str(&text).map_err(|e| YoaError::Api(format!("bad models JSON: {e}")))?;
     // OpenAI shape: {"data": [{"id": ...}]}; some proxies return bare arrays.
-    let ids: Vec<String> = if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
-        arr.iter()
-            .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()))
-            .collect()
-    } else if let Some(arr) = v.as_array() {
-        arr.iter()
-            .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    Ok(ids)
+    let arr = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .or_else(|| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let entries: Vec<ModelEntry> = arr
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("id").and_then(|i| i.as_str())?.to_string();
+            let owned_by = m
+                .get("owned_by")
+                .and_then(|o| o.as_str())
+                .map(|s| s.to_string());
+            Some(ModelEntry { id, owned_by })
+        })
+        .collect();
+    Ok(entries)
+}
+
+pub async fn fetch_models(profile: &ProviderProfile) -> Result<Vec<String>, YoaError> {
+    Ok(fetch_model_entries(profile)
+        .await?
+        .into_iter()
+        .map(|e| e.id)
+        .collect())
 }
 
 /// One-shot (non-streaming) summarization for the memory engine (M4).
