@@ -713,17 +713,20 @@ final class ChatViewModel: ObservableObject {
 /// Rust→Swift callback adapter; hops every event to the main actor.
 private final class StreamCallbacksBridge: StreamCallbacks {
     private let onDelta: (String) -> Void
+    private let onReasoning: (String) -> Void
     private let onDone: (String) -> Void
     private let onError: (String) -> Void
     private let onToolEvent: (String, String) -> Void
 
     init(
         onDelta: @escaping (String) -> Void,
+        onReasoning: @escaping (String) -> Void,
         onDone: @escaping (String) -> Void,
         onError: @escaping (String) -> Void,
         onToolEvent: @escaping (String, String) -> Void
     ) {
         self.onDelta = onDelta
+        self.onReasoning = onReasoning
         self.onDone = onDone
         self.onError = onError
         self.onToolEvent = onToolEvent
@@ -731,6 +734,10 @@ private final class StreamCallbacksBridge: StreamCallbacks {
 
     func onDelta(text: String) {
         Task { @MainActor in onDelta(text) }
+    }
+
+    func onReasoning(text: String) {
+        Task { @MainActor in onReasoning(text) }
     }
 
     func onToolEvent(kind: String, payloadJson: String) {
