@@ -222,7 +222,7 @@ fn capability_heuristics() {
     let (vision, thinking) = yoa_core::storage::caps_for("qwen2.5-vl-72b");
     assert!(vision);
     assert!(!thinking);
-    let (vision, thinking) = yoa_core::storage::caps_for("deepseek-r1-distill");
+    let (_, thinking) = yoa_core::storage::caps_for("deepseek-r1-distill");
     assert!(thinking);
     let (vision, _) = yoa_core::storage::caps_for("gpt-4o-mini");
     assert!(vision);
