@@ -174,7 +174,7 @@ final class ModelSwitcherStore: ObservableObject {
 
     // MARK: - optional local notification
 
-    private static func maybeNotify(profileName: String, count: Int) {
+    private nonisolated static func maybeNotify(profileName: String, count: Int) {
         guard AppSettings.modelsNotify else { return }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
@@ -191,7 +191,7 @@ final class ModelSwitcherStore: ObservableObject {
         }
     }
 
-    static func requestNotificationPermission() {
+    nonisolated static func requestNotificationPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
     }
 }

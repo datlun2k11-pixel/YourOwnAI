@@ -48,7 +48,7 @@ struct ModelSwitcherSheet: View {
             .safeAreaInset(edge: .bottom) { footer }
             .onAppear {
                 switcher.reloadCacheAll(for: store.profiles)
-                switcher.loadIfNeeded(for: store.profiles)
+                loadIfNeeded(for: store.profiles)
                 for profile in store.profiles {
                     switcher.markSeen(profileID: profile.id)
                 }
@@ -239,7 +239,7 @@ struct ModelSwitcherSheet: View {
                     badge("Tools", color: .teal)
                 }
                 if entry.caps.contextWindow > 0 {
-                    Text(Self.contextLabel(entry.caps.contextWindow))
+                    Text(Self.contextLabel(Int(entry.caps.contextWindow)))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -337,12 +337,14 @@ struct ModelCapsEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Capabilities for \(modelID)") {
+                Section {
                     Toggle("Vision (image input)", isOn: $vision)
                     Toggle("Thinking / reasoning", isOn: $thinking)
                     Toggle("Tool calls", isOn: $tools)
                     TextField("Context window (tokens)", text: $contextText)
                         .keyboardType(.numberPad)
+                } header: {
+                    Text("Capabilities for \(modelID)")
                 } footer: {
                     Text(
                         "Values are inferred from the model name; override anything the provider reports wrong. Context window powers the chat context meter."
