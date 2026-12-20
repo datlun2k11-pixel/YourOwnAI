@@ -6,6 +6,7 @@ import SwiftUI
 struct RootView: View {
     @StateObject private var model = ChatViewModel()
     @ObservedObject private var appearance = AppearanceStore.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -21,7 +22,15 @@ struct RootView: View {
         .preferredColorScheme(appearance.scheme.colorScheme)
         .tint(appearance.accentColor)
         .dynamicTypeSize(...appearance.maxDynamicTypeSize)
-        .onAppear { model.loadConversations() }
+        .onAppear {
+            model.loadConversations()
+            ModelSwitcherStore.shared.autoRefreshIfNeeded(for: ProfileStore.shared.profiles)
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                ModelSwitcherStore.shared.autoRefreshIfNeeded(for: ProfileStore.shared.profiles)
+            }
+        }
         .alert(
             "Run command?",
             isPresented: Binding(

@@ -1,9 +1,12 @@
-// ModelSwitcherStore — per-profile model lists (live /models fetch for now;
-// milestone (b) replaces this with the Rust-backed cache + diffing), plus
-// favorites and recently-used tracking for the in-chat switcher.
+// ModelSwitcherStore — model data for the in-chat switcher. Reads the
+// Rust-backed per-profile cache (pass 4) for instant offline lists and
+// refreshes via /models: auto on foreground when stale (interval from
+// Settings), on profile save, and on the manual Refresh button. Diff
+// results surface as the "N new models" banner.
 
 import Foundation
 import SwiftUI
+import UserNotifications
 
 @MainActor
 final class ModelSwitcherStore: ObservableObject {
@@ -12,14 +15,29 @@ final class ModelSwitcherStore: ObservableObject {
     private static let favoritesKey = "yoa.modelFavorites.v1"
     private static let recentsKey = "yoa.modelRecents.v1"
 
-    /// profileID → model ids (insertion order from the provider).
-    @Published var models: [String: [String]] = [:]
+    /// One switcher row: cached model + effective capabilities.
+    struct Entry: Identifiable, Equatable {
+        let id: String
+        let isNew: Bool
+        let unavailable: Bool
+        let caps: ModelCaps
+    }
+
+    struct Announcement: Equatable {
+        let profileName: String
+        let count: Int
+    }
+
+    /// profileID → cached entries (empty until first refresh).
+    @Published var entries: [String: [Entry]] = [:]
     @Published var loading: Set<String> = []
     @Published var failed: Set<String> = []
     /// "profileID|model" pairs pinned at the top of the switcher.
     @Published var favorites: Set<String>
     /// "profileID|model" pairs, most recent first (cap 8).
     @Published var recents: [String]
+    /// Latest diff worth announcing (banner); nil once viewed.
+    @Published var announcement: Announcement?
 
     private init() {
         let d = UserDefaults.standard
@@ -27,37 +45,95 @@ final class ModelSwitcherStore: ObservableObject {
         recents = d.stringArray(forKey: Self.recentsKey) ?? []
     }
 
-    func loadIfNeeded(for profiles: [YoaProfile]) {
-        for profile in profiles where models[profile.id] == nil {
-            if loading.contains(profile.id) { continue }
-            fetch(profile)
+    // MARK: - cache reads
+
+    func reloadCache(for profile: YoaProfile) {
+        let core = YoaCoreService.shared.core
+        Task.detached { [weak self] in
+            let cached = try? core.listCachedModels(profileId: profile.id)
+            let ui: [Entry] = (cached ?? []).map { m in
+                let caps = (try? core.modelCapabilities(
+                    profileId: profile.id, model: m.id
+                )) ?? ModelCaps(vision: false, thinking: false, tools: true, contextWindow: 0)
+                return Entry(id: m.id, isNew: m.isNew, unavailable: m.unavailable, caps: caps)
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.entries[profile.id] = ui
+                if ui.isEmpty { self.failed.insert(profile.id) } else { self.failed.remove(profile.id) }
+            }
         }
     }
 
-    func refresh(_ profile: YoaProfile) {
-        fetch(profile)
+    func reloadCacheAll(for profiles: [YoaProfile]) {
+        for profile in profiles {
+            reloadCache(for: profile)
+        }
     }
 
-    private func fetch(_ profile: YoaProfile) {
+    // MARK: - refresh
+
+    func refresh(_ profile: YoaProfile, announce: Bool = true) {
         let core = YoaCoreService.shared.core
         let ffi = ProfileStore.shared.ffiProfile(profile)
         loading.insert(profile.id)
         failed.remove(profile.id)
         Task.detached { [weak self] in
-            // fetch_models blocks (runtime.block_on) — keep it off the main
-            // actor; the UniFFI object is thread-safe (SQLite mutex + runtime).
-            let ids = try? core.fetchModels(profile: ffi)
+            // refresh_models blocks (runtime.block_on) — keep it off main.
+            let result = try? core.refreshModels(profile: ffi)
             await MainActor.run {
                 guard let self else { return }
                 self.loading.remove(profile.id)
-                if let ids, !ids.isEmpty {
-                    self.models[profile.id] = ids
+                if let result {
+                    self.failed.remove(profile.id)
+                    if announce, !result.added.isEmpty {
+                        self.announcement = Announcement(
+                            profileName: profile.name,
+                            count: result.added.count
+                        )
+                        Self.maybeNotify(profileName: profile.name, count: result.added.count)
+                    }
                 } else {
-                    self.failed.insert(profile.id)
+                    // Silent failure: cached list stays; manual refresh shows
+                    // the retry row.
+                    if (self.entries[profile.id] ?? []).isEmpty {
+                        self.failed.insert(profile.id)
+                    }
                 }
+                self.reloadCache(for: profile)
             }
         }
     }
+
+    func refreshAll(for profiles: [YoaProfile], announce: Bool = true) {
+        for profile in profiles {
+            refresh(profile, announce: announce)
+        }
+    }
+
+    /// Foreground trigger: refresh profiles whose cache is older than the
+    /// configured interval. Never blocks chat; failures stay silent.
+    func autoRefreshIfNeeded(for profiles: [YoaProfile]) {
+        guard AppSettings.modelsAutoRefresh else { return }
+        let interval = TimeInterval(AppSettings.modelsRefreshIntervalHours) * 3600
+        let now = Date().timeIntervalSince1970
+        let core = YoaCoreService.shared.core
+        for profile in profiles {
+            let last = core.lastModelsRefresh(profileId: profile.id)
+            if last == 0 || now - last > interval {
+                refresh(profile)
+            }
+        }
+    }
+
+    func markSeen(profileID: String) {
+        let core = YoaCoreService.shared.core
+        Task.detached {
+            try? core.markModelsSeen(profileId: profileID)
+        }
+    }
+
+    // MARK: - favorites / recents
 
     func isFavorite(_ profileID: String, _ model: String) -> Bool {
         favorites.contains(Self.key(profileID, model))
@@ -94,6 +170,29 @@ final class ModelSwitcherStore: ObservableObject {
         let model = String(key[key.index(after: idx)...])
         guard !profileID.isEmpty, !model.isEmpty else { return nil }
         return (profileID, model)
+    }
+
+    // MARK: - optional local notification
+
+    private static func maybeNotify(profileName: String, count: Int) {
+        guard AppSettings.modelsNotify else { return }
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "New models on \(profileName)"
+            content.body = "\(count) new model\(count == 1 ? "" : "s") available. Open YourOwnAI to view."
+            let request = UNNotificationRequest(
+                identifier: "yoa.models.\(profileName).\(Int(Date().timeIntervalSince1970))",
+                content: content,
+                trigger: nil
+            )
+            center.add(request)
+        }
+    }
+
+    static func requestNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
     }
 }
 

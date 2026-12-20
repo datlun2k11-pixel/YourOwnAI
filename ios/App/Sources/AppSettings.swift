@@ -31,4 +31,27 @@ enum AppSettings {
         get { UserDefaults.standard.object(forKey: sidebarAnimKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: sidebarAnimKey) }
     }
+
+    /// Auto-refresh the per-profile model cache on foreground (pass 4).
+    static var modelsAutoRefresh: Bool {
+        get { UserDefaults.standard.object(forKey: "yoa.modelsAutoRefresh.v1") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "yoa.modelsAutoRefresh.v1") }
+    }
+
+    /// Hours between model-cache auto-refreshes.
+    static var modelsRefreshIntervalHours: Int {
+        get { UserDefaults.standard.object(forKey: "yoa.modelsRefreshInterval.v1") as? Int ?? 6 }
+        set { UserDefaults.standard.set(newValue, forKey: "yoa.modelsRefreshInterval.v1") }
+    }
+
+    /// Local notification when a refresh finds new models.
+    static var modelsNotify: Bool {
+        get { UserDefaults.standard.object(forKey: "yoa.modelsNotify.v1") as? Bool ?? false }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "yoa.modelsNotify.v1")
+            if newValue {
+                ModelSwitcherStore.requestNotificationPermission()
+            }
+        }
+    }
 }

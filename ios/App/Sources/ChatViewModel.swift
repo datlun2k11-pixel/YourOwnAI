@@ -86,6 +86,8 @@ final class ChatViewModel: ObservableObject {
     /// Override chosen before the conversation exists (new chat); applied on
     /// first send and persisted once the conversation id is known.
     @Published var pendingModelOverride: ModelOverride?
+    /// Non-fatal notice (e.g. "tool calls disabled for this model").
+    @Published var infoText: String?
 
     /// Sequential execution of the tool calls of one assistant turn.
     private var toolQueue: [String] = []
@@ -349,6 +351,14 @@ final class ChatViewModel: ObservableObject {
     func setConversationModel(profileID: String, modelID: String) {
         let override = ModelOverride(profileID: profileID, model: modelID)
         pendingModelOverride = nil
+        let core = YoaCoreService.shared.core
+        // Capability gate: models without tool support get their tool calls
+        // stripped for this conversation (warned via the info banner).
+        if let caps = try? core.modelCapabilities(profileId: profileID, model: modelID), !caps.tools {
+            infoText = "Tool calls are disabled for \(modelID) (no tool support)."
+        } else {
+            infoText = nil
+        }
         guard let id = conversationID else {
             pendingModelOverride = override
             return
@@ -358,7 +368,6 @@ final class ChatViewModel: ObservableObject {
             conversations[idx].profileID = profileID
             conversations[idx].model = modelID
         }
-        let core = YoaCoreService.shared.core
         Task {
             try? core.setConversationModel(
                 conversationId: id, profileId: profileID, model: modelID
@@ -379,7 +388,11 @@ final class ChatViewModel: ObservableObject {
         let (profile, modelOverride) = resolveEffectiveProfile()
         let callbacks = makeCallbacks()
         let core = YoaCoreService.shared.core
-        let tools = AppSettings.sandboxToolsEnabled
+        let modelID = modelOverride ?? profile.model
+        let caps = (try? core.modelCapabilities(profileId: profile.id, model: modelID))
+            ?? ModelCaps(vision: false, thinking: false, tools: true, contextWindow: 0)
+        infoText = nil
+        let tools = AppSettings.sandboxToolsEnabled && caps.tools
         toolRounds = 0
         streamHandle = core.chatStream(
             profile: ProfileStore.shared.ffiComposedProfile(profile, modelOverride: modelOverride),
@@ -640,10 +653,13 @@ final class ChatViewModel: ObservableObject {
         isGenerating = true
         errorText = nil
         let (profile, modelOverride) = resolveEffectiveProfile()
+        let modelID = modelOverride ?? profile.model
+        let caps = (try? core.modelCapabilities(profileId: profile.id, model: modelID))
+            ?? ModelCaps(vision: false, thinking: false, tools: true, contextWindow: 0)
         streamHandle = core.continueStream(
             profile: ProfileStore.shared.ffiComposedProfile(profile, modelOverride: modelOverride),
             conversationId: convID,
-            toolsEnabled: AppSettings.sandboxToolsEnabled,
+            toolsEnabled: AppSettings.sandboxToolsEnabled && caps.tools,
             callbacks: makeCallbacks()
         )
     }

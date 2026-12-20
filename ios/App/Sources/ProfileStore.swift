@@ -73,6 +73,8 @@ final class ProfileStore: ObservableObject {
         if let apiKey, !apiKey.isEmpty {
             KeychainStore.setKey(apiKey, for: profile.id)
         }
+        // Refresh this profile's model cache (pass 4: refresh on save).
+        ModelSwitcherStore.shared.refresh(profile, announce: false)
     }
 
     func delete(_ profile: YoaProfile) {

@@ -6,6 +6,7 @@ import SwiftUI
 struct ChatView: View {
     @ObservedObject var model: ChatViewModel
     @ObservedObject private var store = ProfileStore.shared
+    @ObservedObject private var switcher = ModelSwitcherStore.shared
     @State private var draft = ""
     @State private var showSettings = false
     @State private var showModelSwitcher = false
@@ -14,6 +15,8 @@ struct ChatView: View {
         VStack(spacing: 0) {
             messageList
             errorBanner
+            infoBanner
+            newModelsBanner
             ComposerView(
                 model: model,
                 draft: $draft,
@@ -150,6 +153,62 @@ struct ChatView: View {
             .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             .padding(.horizontal, 16)
             .accessibilityLabel("Error: \(error)")
+        }
+    }
+
+    @ViewBuilder
+    private var infoBanner: some View {
+        if let info = model.infoText {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(.secondary)
+                Text(info)
+                    .font(.footnote)
+                Spacer()
+                Button {
+                    model.infoText = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                }
+            }
+            .padding(10)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 16)
+            .accessibilityLabel("Info: \(info)")
+        }
+    }
+
+    /// "3 new models on NVIDIA — View" (pass 4 auto-refresh diff).
+    @ViewBuilder
+    private var newModelsBanner: some View {
+        if let announcement = switcher.announcement {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(.tint)
+                Text(
+                    "\(announcement.count) new model\(announcement.count == 1 ? "" : "s") on \(announcement.profileName)"
+                )
+                .font(.footnote)
+                .lineLimit(1)
+                Spacer()
+                Button("View") {
+                    switcher.announcement = nil
+                    showModelSwitcher = true
+                }
+                .font(.footnote.bold())
+                Button {
+                    switcher.announcement = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                }
+            }
+            .padding(10)
+            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 16)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(announcement.count) new models on \(announcement.profileName)")
         }
     }
 

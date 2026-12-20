@@ -99,6 +99,47 @@ struct SettingsView: View {
                 value: "Coming soon",
                 kind: .info
             )
+            SettingsDivider()
+            SettingsRow(
+                icon: "arrow.triangle.2.circlepath",
+                title: "Auto-refresh models",
+                kind: .toggle(Binding(
+                    get: { AppSettings.modelsAutoRefresh },
+                    set: { AppSettings.modelsAutoRefresh = $0 }
+                ))
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "clock",
+                title: "Refresh interval",
+                value: "\(AppSettings.modelsRefreshIntervalHours) h",
+                kind: .menu(AnyView(refreshIntervalMenu))
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon: "bell",
+                title: "Notify about new models",
+                kind: .toggle(Binding(
+                    get: { AppSettings.modelsNotify },
+                    set: { AppSettings.modelsNotify = $0 }
+                ))
+            )
+        } footer: {
+            "Model lists refresh in the background when the app opens. New models are badged in the switcher."
+        }
+    }
+
+    private var refreshIntervalMenu: some View {
+        ForEach([1, 6, 12, 24], id: \.self) { hours in
+            Button {
+                AppSettings.modelsRefreshIntervalHours = hours
+            } label: {
+                if AppSettings.modelsRefreshIntervalHours == hours {
+                    Label("\(hours) h", systemImage: "checkmark")
+                } else {
+                    Text("\(hours) h")
+                }
+            }
         }
     }
 
