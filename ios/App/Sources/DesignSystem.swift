@@ -118,6 +118,18 @@ struct SettingsSection<Content: View>: View {
         self.content = content()
     }
 
+    /// Supports the multiple-trailing-closure spelling used where the footer
+    /// reads naturally after the section content.
+    init(
+        title: String? = nil,
+        @ViewBuilder content: () -> Content,
+        footer: () -> String
+    ) {
+        self.title = title
+        self.footer = footer()
+        self.content = content()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
@@ -128,7 +140,7 @@ struct SettingsSection<Content: View>: View {
                     .padding(.leading, DS.hPadding + 4)
             }
             VStack(alignment: .leading, spacing: 0) {
-                content()
+                content
             }
             .background(DS.cardSurface, in: RoundedRectangle(cornerRadius: DS.cardRadius))
             if let footer {
@@ -198,7 +210,7 @@ struct SettingsRow: View {
         case info
 
         /// Trailing-closure sugar: `.push { Screen() }`.
-        static func push<D: View>(_ destination: @autoclosure @escaping () -> D) -> Kind {
+        static func push<D: View>(_ destination: () -> D) -> Kind {
             .push(AnyView(destination()))
         }
     }
