@@ -157,8 +157,7 @@ struct SettingsView: View {
             SettingsRow(
                 icon: "textformat.size",
                 title: "Font size",
-                value: AppearanceStore.typeSizes[appearance.fontCapIndex]
-                    .description.capitalized,
+                value: AppearanceStore.sizeName(appearance.fontCapIndex),
                 kind: .push { FontSizeView() }
             )
             SettingsDivider()

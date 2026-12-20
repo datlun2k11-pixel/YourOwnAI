@@ -102,13 +102,7 @@ struct FontSizeView: View {
     }
 
     private var sizeLabel: String {
-        let names = [
-            "X-Small", "Small", "Medium", "Large", "X-Large",
-            "XX-Large", "XXX-Large",
-            "Accessibility 1", "Accessibility 2", "Accessibility 3",
-            "Accessibility 4", "Accessibility 5",
-        ]
-        return names[appearance.fontCapIndex]
+        AppearanceStore.sizeName(appearance.fontCapIndex)
     }
 }
 

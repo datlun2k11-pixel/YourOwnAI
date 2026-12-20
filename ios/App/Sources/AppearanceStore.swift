@@ -34,6 +34,17 @@ final class AppearanceStore: ObservableObject {
     ]
 
     /// Caps the app-wide Dynamic Type size (slider in Font Size screen).
+    static let sizeNames = [
+        "X-Small", "Small", "Medium", "Large", "X-Large",
+        "XX-Large", "XXX-Large",
+        "Accessibility 1", "Accessibility 2", "Accessibility 3",
+        "Accessibility 4", "Accessibility 5",
+    ]
+
+    static func sizeName(_ capIndex: Int) -> String {
+        sizeNames[min(capIndex, sizeNames.count - 1)]
+    }
+
     static let typeSizes: [DynamicTypeSize] = [
         .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge,
         .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5,

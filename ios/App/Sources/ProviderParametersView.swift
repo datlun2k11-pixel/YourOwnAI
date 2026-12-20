@@ -73,6 +73,26 @@ struct ProviderParametersView: View {
         SettingsRow(icon: icon, title: title, kind: .toggle(binding))
     }
 
+    private struct OptionalNumberField: View {
+        let title: String
+        @Binding var value: Double?
+        let placeholder: String
+        @State private var text: String = ""
+
+        var body: some View {
+            TextField(title, text: $text, prompt: Text(placeholder))
+                .onChange(of: text) { newValue in
+                    value = Double(newValue)
+                }
+                .onAppear {
+                    guard let v = value else { return }
+                    text = v.truncatingRemainder(dividingBy: 1) == 0
+                        ? String(Int(v))
+                        : String(v)
+                }
+        }
+    }
+
     private func optionalRow(title: String, icon: String, value: Binding<Double?>, isDecimal: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)

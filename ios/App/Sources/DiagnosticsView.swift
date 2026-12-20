@@ -86,7 +86,7 @@ struct DiagnosticsView: View {
             }
             .padding(.horizontal, DS.hPadding)
             .frame(minHeight: DS.rowMinHeight)
-        } footer: {
+        } footerView: {
             if YOASandbox.state == .failed, let err = YOASandbox.bootErrorText {
                 Text(err)
             }

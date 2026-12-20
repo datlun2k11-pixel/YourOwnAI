@@ -111,7 +111,7 @@ struct ConversationSidebar: View {
             }
             .listStyle(.plain)
             .scrollDismissesKeyboard(.immediately)
-            .animation(Motion.ease(duration: 0.2), value: model.conversations.count)
+            .animation(Motion.ease(0.2), value: model.conversations.count)
         }
         .background(Color(.systemGroupedBackground))
         .onChange(of: model.sidebarOpen) { open in

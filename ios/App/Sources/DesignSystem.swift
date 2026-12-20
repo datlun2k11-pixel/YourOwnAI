@@ -105,7 +105,7 @@ struct PressStyle: ButtonStyle {
 /// rows (omitted on the last row by convention).
 struct SettingsSection<Content: View>: View {
     var title: String? = nil
-    var footer: String? = nil
+    var footerView: AnyView? = nil
     var content: Content
 
     init(
@@ -114,19 +114,30 @@ struct SettingsSection<Content: View>: View {
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
-        self.footer = footer
+        self.footerView = footer.map { AnyView(Text($0)) }
         self.content = content()
     }
 
-    /// Supports the multiple-trailing-closure spelling used where the footer
-    /// reads naturally after the section content.
+    /// Multiple-trailing-closure spelling with a String/String? footer.
     init(
         title: String? = nil,
         @ViewBuilder content: () -> Content,
-        footer: () -> String
+        footer: () -> String?
     ) {
         self.title = title
-        self.footer = footer()
+        self.footerView = footer().map { AnyView(Text($0)) }
+        self.content = content()
+    }
+
+    /// Multiple-trailing-closure spelling with a styled View footer.
+    init(
+        title: String? = nil,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder footerView: () -> some View
+    ) {
+        self.title = title
+        let built = footerView()
+        self.footerView = built is EmptyView ? nil : AnyView(built)
         self.content = content()
     }
 
@@ -143,8 +154,8 @@ struct SettingsSection<Content: View>: View {
                 content
             }
             .background(DS.cardSurface, in: RoundedRectangle(cornerRadius: DS.cardRadius))
-            if let footer {
-                Text(footer)
+            if let footerView {
+                footerView
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.leading, DS.hPadding + 4)

@@ -182,7 +182,7 @@ struct ProfileEditView: View {
                 value: testValue,
                 kind: .action { testConnection() }
             )
-        } footer: {
+        } footerView: {
             switch testState {
             case .ok(let msg): Text(msg).foregroundStyle(.green)
             case .failed(let msg): Text(msg).foregroundStyle(.red)
