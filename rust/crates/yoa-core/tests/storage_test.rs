@@ -1,5 +1,6 @@
 // Storage tests: schema, CRUD, auto-title, cascade delete.
 
+use yoa_core::client;
 use yoa_core::storage::Db;
 
 fn temp_db() -> Db {
@@ -41,9 +42,9 @@ fn conversation_crud_roundtrip() {
 fn messages_append_and_cascade_delete() {
     let db = temp_db();
     let conv = db.create_conversation(None).unwrap();
-    db.append_message(&conv, "user", "first", None, None)
+    db.append_message(&conv, "user", "first", None, None, None)
         .unwrap();
-    db.append_message(&conv, "assistant", "reply", None, None)
+    db.append_message(&conv, "assistant", "reply", None, None, None)
         .unwrap();
     let msgs = db.get_messages(&conv).unwrap();
     assert_eq!(msgs.len(), 2);
@@ -64,6 +65,7 @@ fn autotitle_only_once() {
         "What is the meaning of rust ownership and lifetimes in practice?",
         None,
         None,
+        None,
     )
     .unwrap();
     db.maybe_autotitle(&conv).unwrap();
@@ -72,7 +74,7 @@ fn autotitle_only_once() {
     assert!(title1.chars().count() <= 50);
 
     db.rename_conversation(&conv, "manual").unwrap();
-    db.append_message(&conv, "assistant", "ok", None, None)
+    db.append_message(&conv, "assistant", "ok", None, None, None)
         .unwrap();
     db.maybe_autotitle(&conv).unwrap();
     // auto_title_done already set; manual rename survives
@@ -87,6 +89,7 @@ fn autotitle_truncates_multibyte_safely() {
         &conv,
         "user",
         &"日本語のテキストがとても長くてタイトルに収まらない場合のテストです。".repeat(3),
+        None,
         None,
         None,
     )
@@ -286,9 +289,17 @@ fn model_caps_default_matches_record() {
 fn message_reasoning_roundtrip() {
     let db = temp_db();
     let conv = db.create_conversation(None).unwrap();
-    db.append_message(&conv, "user", "hi", None, None).unwrap();
-    db.append_message(&conv, "assistant", "reply", None, Some("chain of thought"))
+    db.append_message(&conv, "user", "hi", None, None, None)
         .unwrap();
+    db.append_message(
+        &conv,
+        "assistant",
+        "reply",
+        None,
+        None,
+        Some("chain of thought"),
+    )
+    .unwrap();
     let msgs = db.get_messages(&conv).unwrap();
     assert_eq!(msgs.len(), 2);
     assert_eq!(msgs[0].reasoning, None);
@@ -307,4 +318,133 @@ fn conversation_thinking_roundtrip() {
     );
     db.set_conversation_thinking(&conv, None).unwrap();
     assert_eq!(db.list_conversations().unwrap()[0].thinking, None);
+}
+
+#[test]
+fn tool_call_history_roundtrip_through_db() {
+    let db = temp_db();
+    let conv = db.create_conversation(None).unwrap();
+    let calls = r#"[
+        {"id":"call_a","type":"function","function":{"name":"run_shell","arguments":"{\"command\":\"uname -a\"}"}},
+        {"id":"call_b","type":"function","function":{"name":"run_shell","arguments":"{\"command\":\"df -h\"}"}}
+    ]"#;
+    db.append_message(&conv, "user", "check the system", None, None, None)
+        .unwrap();
+    db.append_message(&conv, "assistant", "", Some(calls), None, None)
+        .unwrap();
+    db.append_message(
+        &conv,
+        "tool",
+        "exit code: 0\n\nLinux ...",
+        None,
+        Some("call_a"),
+        None,
+    )
+    .unwrap();
+    db.append_message(
+        &conv,
+        "tool",
+        "exit code: 0\n\nFilesystem ...",
+        None,
+        Some("call_b"),
+        None,
+    )
+    .unwrap();
+
+    let history = db.get_messages(&conv).unwrap();
+    let msgs = client::api_messages(&history, None);
+    assert_eq!(msgs.len(), 4);
+    // assistant tool_calls immediately followed by one tool message per
+    // call id, in the same order, each with a string tool_call_id
+    assert_eq!(msgs[1]["role"], "assistant");
+    assert_eq!(msgs[1]["tool_calls"][0]["id"], "call_a");
+    assert_eq!(msgs[1]["tool_calls"][1]["id"], "call_b");
+    assert_eq!(msgs[2]["role"], "tool");
+    assert_eq!(msgs[2]["tool_call_id"], "call_a");
+    assert!(msgs[2]["content"].is_string());
+    assert_eq!(msgs[3]["role"], "tool");
+    assert_eq!(msgs[3]["tool_call_id"], "call_b");
+    assert!(msgs[3]["content"].is_string());
+}
+
+#[test]
+fn old_schema_db_migrates_and_repairs_legacy_tool_rows() {
+    let dir = std::env::temp_dir().join(format!(
+        "yoa-mig-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("old.db");
+    // An M5-era database: no reasoning/thinking/profile_id columns, and a
+    // tool row written by the old buggy path (id in tool_calls_json,
+    // tool_call_id NULL) — the shape that made requests fail with
+    // "missing field tool_call_id".
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE conversations (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                persona_id TEXT,
+                system_override TEXT,
+                auto_title_done INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE messages (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                tool_calls_json TEXT,
+                tool_call_id TEXT,
+                created_at REAL NOT NULL
+            );
+            INSERT INTO conversations (id, title, created_at, updated_at)
+                VALUES ('c1', 'legacy', 1.0, 1.0);
+            INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, tool_call_id, created_at)
+                VALUES ('m1', 'c1', 'user', 'hello', NULL, NULL, 1.0);
+            INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, tool_call_id, created_at)
+                VALUES ('m2', 'c1', 'assistant', '', '[{"id":"call_9","type":"function","function":{"name":"run_shell","arguments":"{}"}}]', NULL, 2.0);
+            INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, tool_call_id, created_at)
+                VALUES ('m3', 'c1', 'tool', 'uname output', 'call_9', NULL, 3.0);
+            "#,
+        )
+        .unwrap();
+    }
+
+    let db = Db::open(path.to_str().unwrap()).unwrap();
+    let convs = db.list_conversations().unwrap();
+    assert_eq!(convs.len(), 1);
+    assert_eq!(convs[0].title, "legacy");
+    let msgs = db.get_messages("c1").unwrap();
+    assert_eq!(msgs.len(), 3);
+    let tool = msgs.iter().find(|m| m.role == "tool").unwrap();
+    assert_eq!(tool.tool_call_id.as_deref(), Some("call_9"));
+    assert_eq!(tool.tool_calls_json, None);
+    // the pre-migration copy was written next to the database
+    let backups: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".backup-"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+    drop(db);
+
+    // reopening again repairs nothing new (idempotent) and preserves data
+    let db2 = Db::open(path.to_str().unwrap()).unwrap();
+    let msgs2 = db2.get_messages("c1").unwrap();
+    assert_eq!(msgs2.len(), 3);
+    let tool2 = msgs2.iter().find(|m| m.role == "tool").unwrap();
+    assert_eq!(tool2.tool_call_id.as_deref(), Some("call_9"));
+    drop(db2);
+    std::fs::remove_dir_all(&dir).ok();
 }

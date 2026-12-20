@@ -63,3 +63,34 @@ testing happens on real devices via unsigned IPA artifacts).
 - `Settings` sheet is presented from ChatView; pushed screens use standard
   back chevron. Root has no Done/Back text buttons.
 - After `project.yml` edits: `xcodegen generate` BEFORE committing.
+## Tool-call history fix (bugfix)
+- **Root cause** — since M5 the tool-result write path stored the call id in
+  `tool_calls_json` and left `tool_call_id` NULL (positional argument shift in
+  `Db::append_message`; pass 4c's `reasoning` parameter widened the gap).
+  `api_messages` then emitted `{"role":"tool"}` without `tool_call_id`, which
+  strict providers (NVIDIA NIM) reject with HTTP 400 "missing field
+  tool_call_id" — and the broken rows were resent on every retry, bricking the
+  conversation.
+- **Fixes** — `append_message` now takes explicit `tool_calls_json` /
+  `tool_call_id` / `reasoning` params and writes all columns; self-healing
+  migration moves the id into the right column for legacy rows (backs the DB
+  file up next to it first, idempotent on every open); streaming tool_call
+  accumulation extracted into `ToolCallAssembler` (merge by index, id/name
+  from first delta, arguments concatenated, generated `call_<uuid>` for
+  id-less calls); `sanitize_history` runs before every request: drops orphan
+  tool messages, inserts synthetic "Tool call was interrupted" results for
+  unanswered calls, replaces empty tool content with "(no output)", keeps
+  assistant tool_calls immediately followed by their results, and logs a
+  warning listing the repairs; debug builds dump a redacted outgoing request
+  (no keys, 80-char content preview) to stderr.
+- **Verified** — cargo test/clippy/fmt green: 29 lib tests (assembler parallel
+  delta merge, unique generated ids, 6 sanitizer cases, redacted dump), 17
+  storage tests (DB round-trip with tool_call_id order, old-schema DB opens +
+  legacy rows repaired + backup file created), mock OpenAI-compatible server
+  e2e (2 parallel tool calls -> results -> final answer, second request
+  asserted valid). Failed requests never append to history: assistant turns
+  are persisted only after a successful stream, tool results are complete
+  rows, and the sanitizer repairs anything interrupted in between.
+- **Remaining risks** — error banner Retry / "Copy details" button is a UI
+  task (not done here); sanitizer trusts ids stored by the fixed writer from
+  now on; the debug request dump only exists in debug builds.

@@ -97,11 +97,11 @@ impl Db {
         let db = Self {
             conn: Mutex::new(conn),
         };
-        db.migrate()?;
+        db.migrate(path)?;
         Ok(db)
     }
 
-    fn migrate(&self) -> Result<(), YoaError> {
+    fn migrate(&self, path: &str) -> Result<(), YoaError> {
         self.conn.lock().unwrap().execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS conversations (
@@ -168,6 +168,45 @@ impl Db {
             );
             "#,
         )?;
+        self.repair_legacy_tool_rows(path)?;
+        Ok(())
+    }
+
+    /// Self-healing migration for conversations written by builds where the
+    /// tool-result write path stored the call id in `tool_calls_json` and
+    /// left `tool_call_id` NULL (those requests fail with HTTP 400 "missing
+    /// field tool_call_id"). Moves the id into the right column. The UPDATE
+    /// only matches that exact corruption signature, so it is idempotent and
+    /// safe to run on every open. The DB file is copied aside first.
+    fn repair_legacy_tool_rows(&self, path: &str) -> Result<(), YoaError> {
+        let conn = self.conn.lock().unwrap();
+        let broken: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM messages
+             WHERE role = 'tool' AND tool_call_id IS NULL AND tool_calls_json IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        if broken == 0 {
+            return Ok(());
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let backup = format!("{path}.backup-{stamp}");
+        if let Err(e) = conn.execute("VACUUM INTO ?1", params![backup]) {
+            eprintln!("[yoa] tool-call-id migration: backup failed, repairing anyway: {e}");
+        } else {
+            eprintln!(
+                "[yoa] tool-call-id migration: backed up to {backup}, repairing {broken} rows"
+            );
+        }
+        conn.execute(
+            "UPDATE messages
+             SET tool_call_id = tool_calls_json, tool_calls_json = NULL
+             WHERE role = 'tool' AND tool_call_id IS NULL AND tool_calls_json IS NOT NULL",
+            [],
+        )?;
         Ok(())
     }
 
@@ -229,24 +268,29 @@ impl Db {
     }
 
     /// Insert a message; returns its id. Touches the conversation's updated_at.
+    /// `tool_calls_json` is for assistant rows announcing tool calls,
+    /// `tool_call_id` for tool-result rows answering one such call.
+    #[allow(clippy::too_many_arguments)]
     pub fn append_message(
         &self,
         conversation_id: &str,
         role: &str,
         content: &str,
         tool_calls_json: Option<&str>,
+        tool_call_id: Option<&str>,
         reasoning: Option<&str>,
     ) -> Result<String, YoaError> {
         let id = uuid_v4();
         self.conn.lock().unwrap().execute(
-            "INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, reasoning, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, tool_call_id, reasoning, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 id,
                 conversation_id,
                 role,
                 content,
                 tool_calls_json,
+                tool_call_id,
                 reasoning,
                 Self::now()
             ],
@@ -669,7 +713,7 @@ pub fn caps_for(model_id: &str) -> (bool, bool) {
 }
 
 /// RFC4122 v4 UUID from OS randomness (getrandom works on iOS/macOS/Linux).
-fn uuid_v4() -> String {
+pub(crate) fn uuid_v4() -> String {
     let mut b = [0u8; 16];
     getrandom::getrandom(&mut b).expect("OS randomness unavailable");
     b[6] = (b[6] & 0x0f) | 0x40;

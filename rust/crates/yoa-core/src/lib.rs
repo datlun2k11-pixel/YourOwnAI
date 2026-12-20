@@ -264,6 +264,7 @@ impl YoaCore {
             &conversation_id,
             &role,
             &content,
+            None,
             tool_call_id.as_deref(),
             None,
         )
@@ -357,7 +358,7 @@ async fn run_chat_turn(
         None => db.create_conversation(None)?,
     };
     let history = {
-        db.append_message(&conv_id, "user", user_text, None, None)?;
+        db.append_message(&conv_id, "user", user_text, None, None, None)?;
         db.get_messages(&conv_id)?
     };
     stream_assistant(
@@ -426,7 +427,7 @@ async fn stream_assistant(
 
     if tool_calls.is_empty() {
         let payload = {
-            let message_id = db.append_message(conv_id, "assistant", &content, None, None)?;
+            let message_id = db.append_message(conv_id, "assistant", &content, None, None, None)?;
             db.maybe_autotitle(conv_id)?;
             serde_json::json!({
                 "conversation_id": conv_id,
@@ -454,7 +455,14 @@ async fn stream_assistant(
             .collect::<Vec<_>>(),
     )
     .map_err(|e| YoaError::Storage(format!("tool_calls json: {e}")))?;
-    let message_id = db.append_message(conv_id, "assistant", &content, Some(&calls_json), None)?;
+    let message_id = db.append_message(
+        conv_id,
+        "assistant",
+        &content,
+        Some(&calls_json),
+        None,
+        None,
+    )?;
     let payload = serde_json::json!({
         "conversation_id": conv_id,
         "message_id": message_id,

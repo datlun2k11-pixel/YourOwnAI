@@ -23,7 +23,91 @@ pub trait StreamSink: Sync {
 
 // ---------- request building ----------
 
-fn api_messages(history: &[ChatMessage], system_prompt: Option<&str>) -> Vec<Value> {
+/// Repairs stored history into a request the API will accept:
+/// - drops tool-result rows with no matching open tool_call id (orphans,
+///   including the legacy corruption where the id ended up in
+///   `tool_calls_json` instead of `tool_call_id`);
+/// - after an assistant tool_calls turn, inserts a synthetic result for
+///   every call that never got one — an unanswered tool_calls message makes
+///   the next request fail with HTTP 400;
+/// - guarantees ordering: assistant tool_calls are immediately followed by
+///   one tool message per call id, before any other message;
+/// - replaces empty tool-result content with a placeholder.
+///
+/// Returns the repaired history plus a description of each repair.
+pub(crate) fn sanitize_history(history: &[ChatMessage]) -> (Vec<ChatMessage>, Vec<String>) {
+    let mut out: Vec<ChatMessage> = Vec::with_capacity(history.len());
+    let mut repairs: Vec<String> = Vec::new();
+    // Ids from the most recent assistant tool_calls turn still waiting for
+    // their result message.
+    let mut open: Vec<String> = Vec::new();
+
+    fn flush(out: &mut Vec<ChatMessage>, open: &mut Vec<String>, repairs: &mut Vec<String>) {
+        for id in open.drain(..) {
+            repairs.push(format!("inserted synthetic result for {id}"));
+            out.push(ChatMessage {
+                id: format!("synthetic-{id}"),
+                conversation_id: String::new(),
+                role: "tool".into(),
+                content: "Tool call was interrupted".into(),
+                tool_calls_json: None,
+                tool_call_id: Some(id),
+                reasoning: None,
+                created_at: 0.0,
+            });
+        }
+    }
+
+    for m in history {
+        match m.role.as_str() {
+            "assistant" => {
+                flush(&mut out, &mut open, &mut repairs);
+                out.push(m.clone());
+                if let Some(tj) = &m.tool_calls_json {
+                    if let Ok(calls) = serde_json::from_str::<Vec<Value>>(tj) {
+                        for c in calls {
+                            let id = c.get("id").and_then(|i| i.as_str()).unwrap_or("");
+                            if !id.is_empty() {
+                                open.push(id.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            "tool" => {
+                let id = m.tool_call_id.clone().unwrap_or_default();
+                if id.is_empty() || !open.iter().any(|o| o == &id) {
+                    repairs.push(format!("dropped orphan tool message {}", m.id));
+                    continue;
+                }
+                open.retain(|o| o != &id);
+                if m.content.is_empty() {
+                    let mut fixed = m.clone();
+                    fixed.content = "(no output)".into();
+                    out.push(fixed);
+                    repairs.push(format!("tool message {} had empty content", m.id));
+                } else {
+                    out.push(m.clone());
+                }
+            }
+            _ => {
+                flush(&mut out, &mut open, &mut repairs);
+                out.push(m.clone());
+            }
+        }
+    }
+    flush(&mut out, &mut open, &mut repairs);
+    (out, repairs)
+}
+
+pub fn api_messages(history: &[ChatMessage], system_prompt: Option<&str>) -> Vec<Value> {
+    let (history, repairs) = sanitize_history(history);
+    if !repairs.is_empty() {
+        eprintln!(
+            "[yoa] history sanitizer repaired outgoing request: {}",
+            repairs.join("; ")
+        );
+    }
     let mut out = Vec::new();
     if let Some(sys) = system_prompt {
         if !sys.trim().is_empty() {
@@ -101,7 +185,66 @@ fn request_body(
             body["tool_choice"] = json!("auto");
         }
     }
+    #[cfg(debug_assertions)]
+    dump_request(&body);
     body
+}
+
+/// Debug builds only: prints the outgoing messages array, redacted — no API
+/// keys (they travel only in the Authorization header, never the body) and
+/// message/argument content truncated to 80 chars.
+#[cfg(debug_assertions)]
+fn dump_request(body: &Value) {
+    fn redact(s: &str) -> String {
+        let n = s.chars().count();
+        if n > 80 {
+            let head: String = s.chars().take(80).collect();
+            format!("{head}…(+{} chars)", n - 80)
+        } else {
+            s.to_string()
+        }
+    }
+    let msgs: Vec<Value> = body
+        .get("messages")
+        .and_then(|m| m.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|m| {
+                    let mut r = json!({ "role": m.get("role").cloned().unwrap_or(Value::Null) });
+                    if let Some(c) = m.get("content").and_then(|c| c.as_str()) {
+                        r["content"] = json!(redact(c));
+                    }
+                    if let Some(id) = m.get("tool_call_id").and_then(|i| i.as_str()) {
+                        r["tool_call_id"] = json!(id);
+                    }
+                    if let Some(calls) = m.get("tool_calls").and_then(|c| c.as_array()) {
+                        r["tool_calls"] = json!(calls
+                            .iter()
+                            .map(|c| {
+                                json!({
+                                    "id": c.get("id"),
+                                    "name": c.pointer("/function/name"),
+                                    "arguments": c
+                                        .pointer("/function/arguments")
+                                        .and_then(|a| a.as_str())
+                                        .map(redact),
+                                })
+                            })
+                            .collect::<Vec<_>>());
+                    }
+                    r
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    eprintln!(
+        "[yoa] request dump: model={} stream={} messages={}",
+        body.get("model").and_then(|m| m.as_str()).unwrap_or("?"),
+        body.get("stream")
+            .and_then(|s| s.as_bool())
+            .unwrap_or(false),
+        serde_json::to_string(&msgs).unwrap_or_default()
+    );
 }
 
 fn http_client() -> Result<reqwest::Client, YoaError> {
@@ -387,8 +530,8 @@ pub async fn stream_chat(
         )));
     }
 
-    // Accumulates streaming tool_calls deltas keyed by their index.
-    let mut pending_tools: Vec<(usize, Option<String>, Option<String>, String)> = Vec::new();
+    // Assembles streaming tool_calls deltas keyed by their index.
+    let mut assembler = ToolCallAssembler::default();
     // Strips inline <think>...</think> blocks emitted by models that ignore
     // reasoning_content (qwen3, deepseek-r1 templates...).
     let mut think_state = ThinkTagState::default();
@@ -425,25 +568,7 @@ pub async fn stream_chat(
                                 }
                             }
                         }
-                        for tc in &delta.tool_calls {
-                            match pending_tools.iter_mut().find(|(i, _, _, _)| *i == tc.index) {
-                                Some(entry) => {
-                                    if entry.1.is_none() {
-                                        entry.1 = tc.id.clone();
-                                    }
-                                    if entry.2.is_none() {
-                                        entry.2 = tc.name.clone();
-                                    }
-                                    entry.3.push_str(tc.arguments.as_deref().unwrap_or(""));
-                                }
-                                None => pending_tools.push((
-                                    tc.index,
-                                    tc.id.clone(),
-                                    tc.name.clone(),
-                                    tc.arguments.clone().unwrap_or_default(),
-                                )),
-                            }
-                        }
+                        assembler.feed(&delta);
                         if delta.finish_reason.is_some() {
                             // Most providers send [DONE] after; if they don't,
                             // the stream simply ends and we return Ok.
@@ -469,14 +594,55 @@ pub async fn stream_chat(
             }
         }
     }
-    for (_, id, name, args) in pending_tools {
-        if let Some(req) = assemble_tool_call(&id.unwrap_or_default(), name.as_deref(), Some(&args))
-        {
-            sink.on_tool_call(&req.id, &req.name, &req.arguments_json);
-            tool_calls_out.push(req);
-        }
+    for req in assembler.finish() {
+        sink.on_tool_call(&req.id, &req.name, &req.arguments_json);
+        tool_calls_out.push(req);
     }
     Ok(())
+}
+
+/// Assembles streaming tool_calls deltas into complete calls. Deltas are
+/// merged by `index`; `id` and `function.name` arrive only in the first
+/// delta of each call while `arguments` arrive as concatenated fragments.
+/// Parallel tool calls (several indexes in one turn) each keep their own
+/// id; calls without any id get a generated one.
+#[derive(Default)]
+pub struct ToolCallAssembler {
+    pending: Vec<(usize, Option<String>, Option<String>, String)>,
+}
+
+impl ToolCallAssembler {
+    pub fn feed(&mut self, delta: &ChunkDelta) {
+        for tc in &delta.tool_calls {
+            match self.pending.iter_mut().find(|(i, _, _, _)| *i == tc.index) {
+                Some(entry) => {
+                    if entry.1.is_none() {
+                        entry.1 = tc.id.clone();
+                    }
+                    if entry.2.is_none() {
+                        entry.2 = tc.name.clone();
+                    }
+                    entry.3.push_str(tc.arguments.as_deref().unwrap_or(""));
+                }
+                None => self.pending.push((
+                    tc.index,
+                    tc.id.clone(),
+                    tc.name.clone(),
+                    tc.arguments.clone().unwrap_or_default(),
+                )),
+            }
+        }
+    }
+
+    pub fn finish(&mut self) -> Vec<ToolCallRequest> {
+        let pending = std::mem::take(&mut self.pending);
+        pending
+            .into_iter()
+            .filter_map(|(_, id, name, args)| {
+                assemble_tool_call(&id.unwrap_or_default(), name.as_deref(), Some(&args))
+            })
+            .collect()
+    }
 }
 
 /// Builds a ToolCallRequest from id/name/arguments, skipping empty calls.
@@ -488,13 +654,7 @@ fn assemble_tool_call(
     let name = name?.to_string();
     Some(ToolCallRequest {
         id: if id.is_empty() {
-            format!(
-                "call_{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_nanos())
-                    .unwrap_or(0)
-            )
+            format!("call_{}", crate::storage::uuid_v4())
         } else {
             id.to_string()
         },
@@ -964,5 +1124,200 @@ mod tests {
                 ThinkOut::Content("c".into()),
             ]
         );
+    }
+
+    fn cm(
+        role: &str,
+        content: &str,
+        tool_calls_json: Option<&str>,
+        tool_call_id: Option<&str>,
+        created_at: f64,
+    ) -> ChatMessage {
+        ChatMessage {
+            id: format!("m{created_at}"),
+            conversation_id: "c".into(),
+            role: role.into(),
+            content: content.into(),
+            tool_calls_json: tool_calls_json.map(|s| s.to_string()),
+            tool_call_id: tool_call_id.map(|s| s.to_string()),
+            reasoning: None,
+            created_at,
+        }
+    }
+
+    const CALL_A: &str = r#"{"id":"call_a","type":"function","function":{"name":"run_shell","arguments":"{\"command\":\"uname -a\"}"}}"#;
+    const CALL_B: &str = r#"{"id":"call_b","type":"function","function":{"name":"run_shell","arguments":"{\"command\":\"df -h\"}"}}"#;
+
+    #[test]
+    fn assembler_merges_parallel_tool_call_deltas() {
+        // Recorded streaming shape: id + name arrive in the first delta of
+        // each call, arguments stream as fragments; two calls interleaved.
+        let chunks = [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"run_shell","arguments":""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"run_shell","arguments":"{\"co"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\":\"uname -a\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"mmand\":\"df -h\"}"}}]}}]}"#,
+        ];
+        let mut asm = ToolCallAssembler::default();
+        for c in chunks {
+            asm.feed(&parse_chunk(c).unwrap().unwrap());
+        }
+        let calls = asm.finish();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].id, "call_a");
+        assert_eq!(calls[0].name, "run_shell");
+        assert_eq!(calls[0].arguments_json, r#"{"command":"uname -a"}"#);
+        assert_eq!(calls[1].id, "call_b");
+        assert_eq!(calls[1].arguments_json, r#"{"command":"df -h"}"#);
+    }
+
+    #[test]
+    fn assembler_generates_unique_ids_for_idless_calls() {
+        let chunks = [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"run_shell","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"run_shell","arguments":"{}"}}]}}]}"#,
+        ];
+        let mut asm = ToolCallAssembler::default();
+        for c in chunks {
+            asm.feed(&parse_chunk(c).unwrap().unwrap());
+        }
+        let calls = asm.finish();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].id.starts_with("call_"));
+        assert!(calls[1].id.starts_with("call_"));
+        assert_ne!(calls[0].id, calls[1].id);
+    }
+
+    #[test]
+    fn sanitizer_leaves_valid_history_unchanged() {
+        let history = vec![
+            cm("user", "run both", None, None, 1.0),
+            cm(
+                "assistant",
+                "",
+                Some(&format!("[{CALL_A},{CALL_B}]")),
+                None,
+                2.0,
+            ),
+            cm("tool", "Linux ...", None, Some("call_a"), 3.0),
+            cm("tool", "Filesystem ...", None, Some("call_b"), 4.0),
+        ];
+        let (out, repairs) = sanitize_history(&history);
+        assert!(repairs.is_empty());
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[3].tool_call_id.as_deref(), Some("call_b"));
+    }
+
+    #[test]
+    fn sanitizer_drops_orphan_tool_message() {
+        let history = vec![
+            cm("user", "hi", None, None, 1.0),
+            cm("tool", "stray output", None, Some("call_x"), 2.0),
+        ];
+        let (out, repairs) = sanitize_history(&history);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].role, "user");
+        assert!(repairs.iter().any(|r| r.contains("orphan")));
+    }
+
+    #[test]
+    fn sanitizer_repairs_legacy_tool_row_shape() {
+        // Legacy corruption: the call id was stored in tool_calls_json and
+        // tool_call_id left NULL; the row cannot be attributed, so it is
+        // dropped and a synthetic result repairs the sequence.
+        let history = vec![
+            cm("user", "hi", None, None, 1.0),
+            cm("assistant", "", Some(&format!("[{CALL_A}]")), None, 2.0),
+            cm("tool", "output", Some("call_a"), None, 3.0),
+        ];
+        let (out, repairs) = sanitize_history(&history);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[2].role, "tool");
+        assert_eq!(out[2].tool_call_id.as_deref(), Some("call_a"));
+        assert_eq!(out[2].content, "Tool call was interrupted");
+        assert!(repairs.iter().any(|r| r.contains("orphan")));
+        assert!(repairs.iter().any(|r| r.contains("synthetic")));
+    }
+
+    #[test]
+    fn sanitizer_inserts_synthetic_results_for_unanswered_calls() {
+        let history = vec![
+            cm("user", "hi", None, None, 1.0),
+            cm(
+                "assistant",
+                "",
+                Some(&format!("[{CALL_A},{CALL_B}]")),
+                None,
+                2.0,
+            ),
+            cm("tool", "got result", None, Some("call_a"), 3.0),
+        ];
+        let (out, repairs) = sanitize_history(&history);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[2].tool_call_id.as_deref(), Some("call_a"));
+        assert_eq!(out[3].tool_call_id.as_deref(), Some("call_b"));
+        assert_eq!(out[3].content, "Tool call was interrupted");
+        assert!(!repairs.is_empty());
+    }
+
+    #[test]
+    fn sanitizer_fills_empty_tool_content() {
+        let history = vec![
+            cm("assistant", "", Some(&format!("[{CALL_A}]")), None, 1.0),
+            cm("tool", "", None, Some("call_a"), 2.0),
+        ];
+        let (out, repairs) = sanitize_history(&history);
+        assert_eq!(out[1].content, "(no output)");
+        assert!(repairs.iter().any(|r| r.contains("empty content")));
+    }
+
+    #[test]
+    fn sanitizer_closes_calls_before_an_unrelated_turn() {
+        // An unanswered tool_calls turn followed by a new user message: the
+        // synthetic results must land between them to keep the sequence
+        // valid (assistant tool_calls -> tool -> ...).
+        let history = vec![
+            cm("assistant", "", Some(&format!("[{CALL_A}]")), None, 1.0),
+            cm("user", "again", None, None, 2.0),
+        ];
+        let (out, _) = sanitize_history(&history);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].role, "assistant");
+        assert_eq!(out[1].role, "tool");
+        assert_eq!(out[1].tool_call_id.as_deref(), Some("call_a"));
+        assert_eq!(out[2].role, "user");
+    }
+
+    #[test]
+    fn api_messages_sanitizes_orphans_in_place() {
+        let history = vec![
+            cm("user", "hi", None, None, 1.0),
+            cm("tool", "orphan", None, Some("gone"), 2.0),
+        ];
+        let msgs = api_messages(&history, None);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["role"], "user");
+    }
+
+    #[test]
+    fn api_messages_tool_content_is_always_a_string() {
+        let history = vec![
+            cm("assistant", "", Some(&format!("[{CALL_A}]")), None, 1.0),
+            cm("tool", "result", None, Some("call_a"), 2.0),
+        ];
+        let msgs = api_messages(&history, None);
+        assert!(msgs[1]["content"].is_string());
+        assert_eq!(msgs[1]["content"], "result");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn dump_request_does_not_panic_and_stays_redacted() {
+        let history = vec![
+            cm("assistant", "", Some(&format!("[{CALL_A}]")), None, 1.0),
+            cm("tool", "result", None, Some("call_a"), 2.0),
+        ];
+        let body = request_body(&profile(), &history, None, None);
+        dump_request(&body);
     }
 }
