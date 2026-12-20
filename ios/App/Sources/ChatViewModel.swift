@@ -8,10 +8,16 @@ struct ChatRow: Identifiable, Equatable {
     let id: String
     var role: String
     var text: String
+    /// Chain-of-thought text the model emitted for this turn (pass 4c). Never
+    /// sent back to the model in history.
+    var reasoning: String = ""
     var isStreaming: Bool = false
+    /// When the first reasoning delta of the current stream arrived.
+    var reasoningStarted: Date? = nil
 
     static func == (lhs: ChatRow, rhs: ChatRow) -> Bool {
-        lhs.id == rhs.id && lhs.text == rhs.text && lhs.isStreaming == rhs.isStreaming
+        lhs.id == rhs.id && lhs.text == rhs.text && lhs.reasoning == rhs.reasoning
+            && lhs.isStreaming == rhs.isStreaming
     }
 }
 
@@ -41,11 +47,13 @@ struct SidebarConversation: Identifiable, Equatable {
     var messageCount: Int
     var profileID: String?
     var model: String?
+    /// Per-conversation thinking effort (nil/"low"/"medium"/"high", pass 4c).
+    var thinking: String?
 
     static func == (lhs: SidebarConversation, rhs: SidebarConversation) -> Bool {
         lhs.id == rhs.id && lhs.title == rhs.title && lhs.pinned == rhs.pinned
             && lhs.updatedAt == rhs.updatedAt && lhs.messageCount == rhs.messageCount
-            && lhs.profileID == rhs.profileID && lhs.model == rhs.model
+            && lhs.profileID == rhs.profileID && lhs.model == rhs.model && lhs.thinking == rhs.thinking
     }
 }
 
@@ -88,6 +96,8 @@ final class ChatViewModel: ObservableObject {
     @Published var pendingModelOverride: ModelOverride?
     /// Non-fatal notice (e.g. "tool calls disabled for this model").
     @Published var infoText: String?
+    /// Per-conversation thinking effort: nil/"low"/"medium"/"high" (pass 4c).
+    @Published var thinkingEffort: String?
 
     /// Sequential execution of the tool calls of one assistant turn.
     private var toolQueue: [String] = []
@@ -104,6 +114,24 @@ final class ChatViewModel: ObservableObject {
 
     var conversationTitle: String {
         conversations.first { $0.id == conversationID }?.title ?? "Chat"
+    }
+
+    /// Effective capabilities of the current conversation's model (pass 4c).
+    var effectiveCaps: ModelCaps {
+        guard let profile = ProfileStore.shared.activeProfile else {
+            return ModelCaps(vision: false, thinking: false, tools: true, contextWindow: 0)
+        }
+        let modelID = conversationModelOverride?.model ?? profile.model
+        return (try? YoaCoreService.shared.core.modelCapabilities(profileId: profile.id, model: modelID))
+            ?? ModelCaps(vision: false, thinking: false, tools: true, contextWindow: 0)
+    }
+
+    /// Set the per-conversation thinking mode and persist it (pass 4c).
+    func setThinkingEffort(_ effort: String?) {
+        thinkingEffort = effort
+        guard let id = conversationID else { return }
+        let core = YoaCoreService.shared.core
+        Task { try? core.setConversationThinking(conversationId: id, thinking: effort) }
     }
 
     func load(conversationID: String?) {
@@ -139,11 +167,12 @@ final class ChatViewModel: ObservableObject {
                 }
             }
             rows = newRows
-            if let summary = try? core.listConversations().first(where: { $0.id == id }) {
-                if let pid = summary.profileId, let model = summary.model {
-                    conversationModelOverride = ModelOverride(profileID: pid, model: model)
+                if let summary = try? core.listConversations().first(where: { $0.id == id }) {
+                    if let pid = summary.profileId, let model = summary.model {
+                        conversationModelOverride = ModelOverride(profileID: pid, model: model)
+                    }
+                    thinkingEffort = summary.thinking
                 }
-            }
         }
     }
 
@@ -190,13 +219,13 @@ final class ChatViewModel: ObservableObject {
     func loadConversations() {
         Task {
             let list = try? YoaCoreService.shared.core.listConversations()
-            conversations = (list ?? []).map { s in
-                SidebarConversation(
-                    id: s.id, title: s.title, createdAt: s.createdAt,
-                    updatedAt: s.updatedAt, pinned: s.pinned, messageCount: Int(s.messageCount),
-                    profileID: s.profileId, model: s.model
-                )
-            }
+                conversations = (list ?? []).map { s in
+                    SidebarConversation(
+                        id: s.id, title: s.title, createdAt: s.createdAt,
+                        updatedAt: s.updatedAt, pinned: s.pinned, messageCount: Int(s.messageCount),
+                        profileID: s.profileId, model: s.model, thinking: s.thinking
+                    )
+                }
         }
     }
 
@@ -399,6 +428,7 @@ final class ChatViewModel: ObservableObject {
             conversationId: conversationID,
             userText: text,
             toolsEnabled: tools,
+            thinking: thinkingEffort,
             callbacks: callbacks
         )
     }
@@ -410,6 +440,7 @@ final class ChatViewModel: ObservableObject {
     private func makeCallbacks() -> StreamCallbacksBridge {
         StreamCallbacksBridge(
             onDelta: { [weak self] text in self?.appendDelta(text) },
+            onReasoning: { [weak self] text in self?.appendReasoning(text) },
             onDone: { [weak self] payload in self?.finishStream(payload) },
             onError: { [weak self] message in self?.fail(message) },
             onToolEvent: { [weak self] kind, payload in
@@ -438,6 +469,15 @@ final class ChatViewModel: ObservableObject {
     private func appendDelta(_ text: String) {
         guard let idx = rows.indices.last, rows[idx].isStreaming else { return }
         rows[idx].text += text
+        flushThrottled()
+    }
+
+    private func appendReasoning(_ text: String) {
+        guard let idx = rows.indices.last, rows[idx].isStreaming else { return }
+        if rows[idx].reasoningStarted == nil {
+            rows[idx].reasoningStarted = Date()
+        }
+        rows[idx].reasoning += text
         flushThrottled()
     }
 
@@ -478,11 +518,15 @@ final class ChatViewModel: ObservableObject {
                 }
             }
         }
+        let reasoning = payload["reasoning"] as? String ?? ""
         let messageID = payload["message_id"] as? String ?? UUID().uuidString
         if let idx = rows.indices.last, rows[idx].isStreaming {
-            rows[idx] = ChatRow(id: messageID, role: "assistant", text: content, isStreaming: false)
+            rows[idx] = ChatRow(
+                id: messageID, role: "assistant", text: content, reasoning: reasoning,
+                isStreaming: false
+            )
         } else if !content.isEmpty {
-            rows.append(ChatRow(id: messageID, role: "assistant", text: content))
+            rows.append(ChatRow(id: messageID, role: "assistant", text: content, reasoning: reasoning))
         }
         // finish haptic, throttled so rapid regenerations don't buzz-spam
         if Date().timeIntervalSince(lastHapticAt) > 0.8 {
@@ -660,6 +704,7 @@ final class ChatViewModel: ObservableObject {
             profile: ProfileStore.shared.ffiComposedProfile(profile, modelOverride: modelOverride),
             conversationId: convID,
             toolsEnabled: AppSettings.sandboxToolsEnabled && caps.tools,
+            thinking: thinkingEffort,
             callbacks: makeCallbacks()
         )
     }

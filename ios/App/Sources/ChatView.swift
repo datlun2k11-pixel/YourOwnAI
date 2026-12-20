@@ -252,7 +252,7 @@ struct MessageBubble: View {
                     .padding(.vertical, 9)
                     .background(Color.accentColor.opacity(0.22), in: RoundedRectangle(cornerRadius: 18))
             }
-        } else if !row.text.isEmpty {
+        } else if !row.text.isEmpty || !row.reasoning.isEmpty {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "sparkles")
                     .foregroundStyle(.tint)
@@ -263,11 +263,57 @@ struct MessageBubble: View {
                         .markdownTheme(.chat)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
+                    if !row.reasoning.isEmpty {
+                        ReasoningBlock(row: row)
+                    }
                 }
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Assistant: \(row.text)")
         }
+    }
+}
+
+/// Collapsible reasoning trace (pass 4c). Shown only when the model actually
+/// emitted chain-of-thought text, so the control is never inert.
+struct ReasoningBlock: View {
+    let row: ChatRow
+
+    var body: some View {
+        DisclosureGroup {
+            Text(row.reasoning)
+                .font(.footnote.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "brain.head.profile")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var title: String {
+        if row.isStreaming {
+            if let started = row.reasoningStarted {
+                return String(format: "Thinking… %.0fs", Date().timeIntervalSince(started))
+            }
+            return "Thinking…"
+        }
+        if let started = row.reasoningStarted {
+            return String(format: "Thought for %.0fs", Date().timeIntervalSince(started))
+        }
+        return "Thinking"
     }
 }
 

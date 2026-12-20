@@ -42,6 +42,9 @@ struct ComposerView: View {
             modelPill
             Spacer(minLength: 4)
             approvalChip
+            if model.effectiveCaps.thinking {
+                thinkingMenu
+            }
             sendButton
         }
         .padding(.horizontal, 6)
@@ -139,6 +142,38 @@ struct ComposerView: View {
 
     private var canSend: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.isGenerating
+    }
+
+    // MARK: - thinking mode (pass 4c)
+
+    private var thinkingMenu: some View {
+        Menu {
+            Button("Off") { model.setThinkingEffort(nil) }
+            Button("Low") { model.setThinkingEffort("low") }
+            Button("Medium") { model.setThinkingEffort("medium") }
+            Button("High") { model.setThinkingEffort("high") }
+        } label: {
+            Image(systemName: "brain.head.profile")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(thinkingIsOn ? Color.accentColor : Color.secondary)
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+        }
+        .frame(minHeight: 44)
+        .accessibilityLabel("Thinking mode: \(thinkingEffortLabel)")
+    }
+
+    private var thinkingIsOn: Bool {
+        model.thinkingEffort != nil
+    }
+
+    private var thinkingEffortLabel: String {
+        switch model.thinkingEffort {
+        case "low": "Low"
+        case "medium": "Medium"
+        case "high": "High"
+        default: "Off"
+        }
     }
 
     // MARK: - helpers
