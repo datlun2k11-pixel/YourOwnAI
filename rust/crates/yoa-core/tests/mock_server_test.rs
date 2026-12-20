@@ -47,7 +47,7 @@ async fn tool_round_trip_produces_valid_second_request() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let reqs = Arc::clone(&requests);
-    let server = std::thread::spawn(move || {
+    let _server = std::thread::spawn(move || {
         for (i, stream) in listener.incoming().enumerate() {
             let mut sock = stream.unwrap();
             let head = {
@@ -212,8 +212,8 @@ async fn tool_round_trip_produces_valid_second_request() {
     assert_eq!(ids, vec!["call_a", "call_b"]);
 
     drop(db);
-    // the server thread runs until the process exits; nothing to join
-    let _ = server.join();
+    // the server thread is detached: joining would block forever because
+    // the listener loop never returns; the process exit reaps it
 }
 
 fn temp_db() -> Db {
