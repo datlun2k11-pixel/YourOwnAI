@@ -15,6 +15,8 @@ use crate::storage::ChatMessage;
 /// UniFFI callback adapter and tests can drive it.
 pub trait StreamSink: Sync {
     fn on_delta(&self, text: &str);
+    /// A reasoning (chain-of-thought) delta, pass 4.
+    fn on_reasoning(&self, _text: &str) {}
     /// A tool call the model requested (M5). Fired as soon as assembled.
     fn on_tool_call(&self, _id: &str, _name: &str, _arguments_json: &str) {}
 }
@@ -74,6 +76,7 @@ fn request_body(
     profile: &ProviderProfile,
     history: &[ChatMessage],
     tools: Option<&[Value]>,
+    thinking: Option<&str>,
 ) -> Value {
     let mut body = json!({
         "model": profile.model,
@@ -86,6 +89,11 @@ fn request_body(
     }
     if let Some(mt) = profile.max_tokens {
         body["max_tokens"] = json!(mt);
+    }
+    if let Some(effort) = thinking {
+        // OpenAI-style reasoning effort; providers that ignore it are fine,
+        // it is only sent when the user turned thinking on (pass 4).
+        body["reasoning_effort"] = json!(effort);
     }
     if let Some(tools) = tools {
         if !tools.is_empty() {
@@ -157,6 +165,9 @@ fn find_line_end(s: &str) -> Option<usize> {
 #[derive(Debug, Default, PartialEq)]
 pub struct ChunkDelta {
     pub content: Option<String>,
+    /// Chain-of-thought delta: `reasoning_content` (DeepSeek) or `reasoning`
+    /// (OpenRouter-style).
+    pub reasoning: Option<String>,
     pub role: Option<String>,
     pub finish_reason: Option<String>,
     pub tool_calls: Vec<ToolCallDelta>,
@@ -203,6 +214,10 @@ pub fn parse_chunk(data: &str) -> Result<Option<ChunkDelta>, YoaError> {
         .and_then(|d| d.get("content"))
         .and_then(|c| c.as_str())
         .map(|s| s.to_string());
+    let reasoning = delta
+        .and_then(|d| d.get("reasoning_content").or_else(|| d.get("reasoning")))
+        .and_then(|c| c.as_str())
+        .map(|s| s.to_string());
     let role = delta
         .and_then(|d| d.get("role"))
         .and_then(|r| r.as_str())
@@ -242,11 +257,17 @@ pub fn parse_chunk(data: &str) -> Result<Option<ChunkDelta>, YoaError> {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    if content.is_none() && role.is_none() && finish_reason.is_none() && tool_calls.is_empty() {
+    if content.is_none()
+        && reasoning.is_none()
+        && role.is_none()
+        && finish_reason.is_none()
+        && tool_calls.is_empty()
+    {
         return Ok(None);
     }
     Ok(Some(ChunkDelta {
         content,
+        reasoning,
         role,
         finish_reason,
         tool_calls,
@@ -255,6 +276,7 @@ pub fn parse_chunk(data: &str) -> Result<Option<ChunkDelta>, YoaError> {
 
 // ---------- streaming call ----------
 
+#[allow(clippy::too_many_arguments)]
 pub async fn stream_chat(
     profile: &ProviderProfile,
     history: &[ChatMessage],
@@ -262,13 +284,15 @@ pub async fn stream_chat(
     tool_calls_out: &mut Vec<ToolCallRequest>,
     sink: &dyn StreamSink,
     tools: Option<&[Value]>,
+    reasoning_out: &mut String,
+    thinking: Option<&str>,
 ) -> Result<(), YoaError> {
     profile.validate()?;
     let client = http_client()?;
 
     if !profile.stream {
         // Non-streaming mode: one request, deliver as a single delta.
-        let body = request_body(profile, history, tools);
+        let body = request_body(profile, history, tools, thinking);
         let resp = client
             .post(profile.completions_url())
             .bearer_auth(&profile.api_key)
@@ -295,6 +319,13 @@ pub async fn stream_chat(
             .and_then(|c| c.as_str())
             .unwrap_or_default()
             .to_string();
+        if let Some(reasoning) = message
+            .and_then(|m| m.get("reasoning_content"))
+            .and_then(|c| c.as_str())
+        {
+            sink.on_reasoning(reasoning);
+            reasoning_out.push_str(reasoning);
+        }
         if let Some(calls) = message
             .and_then(|m| m.get("tool_calls"))
             .and_then(|t| t.as_array())
@@ -310,12 +341,31 @@ pub async fn stream_chat(
                 }
             }
         }
-        sink.on_delta(&content);
-        *content_out = content;
+        let mut think = ThinkTagState::default();
+        let mut clean = String::new();
+        let mut reason = String::new();
+        for out in think.feed(&content) {
+            match out {
+                ThinkOut::Reasoning(r) => reason.push_str(&r),
+                ThinkOut::Content(c) => clean.push_str(&c),
+            }
+        }
+        for out in think.finish() {
+            match out {
+                ThinkOut::Reasoning(r) => reason.push_str(&r),
+                ThinkOut::Content(c) => clean.push_str(&c),
+            }
+        }
+        if !reason.is_empty() {
+            sink.on_reasoning(&reason);
+            reasoning_out.push_str(&reason);
+        }
+        sink.on_delta(&clean);
+        *content_out = clean;
         return Ok(());
     }
 
-    let body = request_body(profile, history, tools);
+    let body = request_body(profile, history, tools, thinking);
     let resp = client
         .post(profile.completions_url())
         .bearer_auth(&profile.api_key)
@@ -339,6 +389,9 @@ pub async fn stream_chat(
 
     // Accumulates streaming tool_calls deltas keyed by their index.
     let mut pending_tools: Vec<(usize, Option<String>, Option<String>, String)> = Vec::new();
+    // Strips inline <think>...</think> blocks emitted by models that ignore
+    // reasoning_content (qwen3, deepseek-r1 templates...).
+    let mut think_state = ThinkTagState::default();
     let mut stream = resp.bytes_stream();
     let mut parser = SseParser::default();
     'outer: while let Some(item) = stream.next().await {
@@ -349,10 +402,27 @@ pub async fn stream_chat(
                 SseEvent::Done => break 'outer,
                 SseEvent::Data(data) => {
                     if let Some(delta) = parse_chunk(&data)? {
+                        if let Some(text) = &delta.reasoning {
+                            if !text.is_empty() {
+                                sink.on_reasoning(text);
+                                reasoning_out.push_str(text);
+                            }
+                        }
                         if let Some(text) = &delta.content {
                             if !text.is_empty() {
-                                sink.on_delta(text);
-                                content_out.push_str(text);
+                                for out in think_state.feed(text) {
+                                    if let ThinkOut::Reasoning(r) = out {
+                                        if !r.is_empty() {
+                                            sink.on_reasoning(&r);
+                                            reasoning_out.push_str(&r);
+                                        }
+                                    } else if let ThinkOut::Content(c) = out {
+                                        if !c.is_empty() {
+                                            sink.on_delta(&c);
+                                            content_out.push_str(&c);
+                                        }
+                                    }
+                                }
                             }
                         }
                         for tc in &delta.tool_calls {
@@ -379,6 +449,22 @@ pub async fn stream_chat(
                             // the stream simply ends and we return Ok.
                         }
                     }
+                }
+            }
+        }
+    }
+    for out in think_state.finish() {
+        match out {
+            ThinkOut::Reasoning(r) => {
+                if !r.is_empty() {
+                    sink.on_reasoning(&r);
+                    reasoning_out.push_str(&r);
+                }
+            }
+            ThinkOut::Content(c) => {
+                if !c.is_empty() {
+                    sink.on_delta(&c);
+                    content_out.push_str(&c);
                 }
             }
         }
@@ -485,7 +571,7 @@ pub async fn summarize_conversation(
 ) -> Result<String, YoaError> {
     profile.validate()?;
     let client = http_client()?;
-    let mut body = request_body(profile, history, None);
+    let mut body = request_body(profile, history, None, None);
     let mut msgs = body["messages"].as_array().cloned().unwrap_or_default();
     msgs.insert(
         0,
@@ -531,6 +617,108 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
+// ---------- inline think-tag stripper (pass 4) ----------
+
+const THINK_OPEN: &str = concat!("<th", "inking>");
+const THINK_CLOSE: &str = concat!("</th", "inking>");
+
+/// Strips inline think-tag blocks from content deltas of models that emit
+/// chain-of-thought inside the content stream instead of a dedicated
+/// reasoning field. Feed content chunks; yields reclassified pieces.
+/// Tags split across chunk boundaries are held back and flushed at stream end.
+#[derive(Default)]
+pub struct ThinkTagState {
+    inside: bool,
+    buffer: String,
+}
+
+/// Reclassified output piece from ThinkTagState.
+#[derive(Debug, PartialEq)]
+pub enum ThinkOut {
+    Reasoning(String),
+    Content(String),
+}
+
+impl ThinkTagState {
+    pub fn feed(&mut self, text: &str) -> Vec<ThinkOut> {
+        self.buffer.push_str(text);
+        let mut out = Vec::new();
+        loop {
+            if self.inside {
+                match self.buffer.find(THINK_CLOSE) {
+                    Some(end) => {
+                        let reasoning: String = self.buffer.drain(..end).collect();
+                        if !reasoning.is_empty() {
+                            out.push(ThinkOut::Reasoning(reasoning));
+                        }
+                        self.buffer.drain(..THINK_CLOSE.len());
+                        self.inside = false;
+                    }
+                    None => {
+                        let hold = partial_suffix_len(&self.buffer, THINK_CLOSE);
+                        let keep = self.buffer.len().saturating_sub(hold);
+                        let rest: String = self.buffer.drain(..keep).collect();
+                        if !rest.is_empty() {
+                            out.push(ThinkOut::Reasoning(rest));
+                        }
+                        break;
+                    }
+                }
+            } else {
+                match self.buffer.find(THINK_OPEN) {
+                    Some(pos) => {
+                        let content: String = self.buffer.drain(..pos).collect();
+                        if !content.is_empty() {
+                            out.push(ThinkOut::Content(content));
+                        }
+                        self.buffer.drain(..THINK_OPEN.len());
+                        self.inside = true;
+                    }
+                    None => {
+                        let hold = partial_suffix_len(&self.buffer, THINK_OPEN);
+                        let keep = self.buffer.len().saturating_sub(hold);
+                        let rest: String = self.buffer.drain(..keep).collect();
+                        if !rest.is_empty() {
+                            out.push(ThinkOut::Content(rest));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Flush trailing buffered text at stream end.
+    pub fn finish(&mut self) -> Vec<ThinkOut> {
+        if self.buffer.is_empty() {
+            self.inside = false;
+            return Vec::new();
+        }
+        let was_inside = self.inside;
+        let rest = std::mem::take(&mut self.buffer);
+        self.inside = false;
+        vec![if was_inside {
+            ThinkOut::Reasoning(rest)
+        } else {
+            ThinkOut::Content(rest)
+        }]
+    }
+}
+
+/// Length of the longest suffix of `s` that is a prefix of `tag` (so a tag
+/// split across chunk boundaries is not emitted early).
+fn partial_suffix_len(s: &str, tag: &str) -> usize {
+    let bytes = s.as_bytes();
+    let max = tag.len().saturating_sub(1).min(bytes.len());
+    for n in (1..=max).rev() {
+        if s.ends_with(&tag[..n]) {
+            return n;
+        }
+    }
+    0
+}
+
 // ---------- tests ----------
 
 #[cfg(test)]
@@ -562,9 +750,10 @@ mod tests {
             content: "hi".into(),
             tool_calls_json: None,
             tool_call_id: None,
+            reasoning: None,
             created_at: 1.0,
         }];
-        let body = request_body(&profile(), &history, None);
+        let body = request_body(&profile(), &history, None, None);
         assert_eq!(body["model"], "gpt-test");
         assert_eq!(body["stream"], true);
         let msgs = body["messages"].as_array().unwrap();
@@ -668,6 +857,7 @@ mod tests {
                         .into(),
                 ),
                 tool_call_id: None,
+                reasoning: None,
                 created_at: 1.0,
             },
             ChatMessage {
@@ -677,6 +867,7 @@ mod tests {
                 content: "total 0".into(),
                 tool_calls_json: None,
                 tool_call_id: Some("call_1".into()),
+                reasoning: None,
                 created_at: 2.0,
             },
         ];
@@ -693,5 +884,85 @@ mod tests {
         assert_eq!(spec["type"], "function");
         assert_eq!(spec["function"]["name"], "run_shell");
         assert_eq!(spec["function"]["parameters"]["required"][0], "command");
+    }
+
+    #[test]
+    fn parse_chunk_extracts_reasoning_delta() {
+        let d = r#"{"choices":[{"index":0,"delta":{"reasoning_content":"step by step"}}]}"#;
+        let delta = parse_chunk(d).unwrap().unwrap();
+        assert_eq!(delta.reasoning.as_deref(), Some("step by step"));
+        assert!(delta.content.is_none());
+
+        let d = r#"{"choices":[{"index":0,"delta":{"reasoning":"deepseek style"}}]}"#;
+        let delta = parse_chunk(d).unwrap().unwrap();
+        assert_eq!(delta.reasoning.as_deref(), Some("deepseek style"));
+    }
+
+    #[test]
+    fn think_tag_state_splits_reasoning_from_content() {
+        let mut st = ThinkTagState::default();
+        assert_eq!(
+            st.feed("hello <thinking>"),
+            vec![ThinkOut::Content("hello ".into())]
+        );
+        assert_eq!(
+            st.feed("thoughts</thinking>"),
+            vec![ThinkOut::Reasoning("thoughts".into())]
+        );
+        assert_eq!(
+            st.feed(" trailing"),
+            vec![ThinkOut::Content(" trailing".into())]
+        );
+        assert!(st.finish().is_empty());
+    }
+
+    #[test]
+    fn think_tag_state_holds_split_tags_across_feeds() {
+        let mut st = ThinkTagState::default();
+        assert_eq!(st.feed("he<"), vec![ThinkOut::Content("he".into())]);
+        assert_eq!(
+            st.feed("thinking>reasoning here</th"),
+            vec![ThinkOut::Reasoning("reasoning here".into())]
+        );
+        assert_eq!(
+            st.feed("inking> after"),
+            vec![ThinkOut::Content(" after".into())]
+        );
+        assert!(st.finish().is_empty());
+    }
+
+    #[test]
+    fn think_tag_state_finishes_inside_reasoning() {
+        let mut st = ThinkTagState::default();
+        assert_eq!(
+            st.feed("plain<thinking>unfinished"),
+            vec![
+                ThinkOut::Content("plain".into()),
+                ThinkOut::Reasoning("unfinished".into()),
+            ]
+        );
+        assert!(st.finish().is_empty());
+        // a close tag split at the very end of the stream is flushed too
+        let mut st2 = ThinkTagState::default();
+        assert_eq!(
+            st2.feed("<thinking>z</th"),
+            vec![ThinkOut::Reasoning("z".into())]
+        );
+        assert_eq!(st2.finish(), vec![ThinkOut::Reasoning("</th".into())]);
+    }
+
+    #[test]
+    fn think_tag_state_multiple_pairs_in_one_feed() {
+        let mut st = ThinkTagState::default();
+        assert_eq!(
+            st.feed("a<thinking>1</thinking>b<thinking>2</thinking>c"),
+            vec![
+                ThinkOut::Content("a".into()),
+                ThinkOut::Reasoning("1".into()),
+                ThinkOut::Content("b".into()),
+                ThinkOut::Reasoning("2".into()),
+                ThinkOut::Content("c".into()),
+            ]
+        );
     }
 }

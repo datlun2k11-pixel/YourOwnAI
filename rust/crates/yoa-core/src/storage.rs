@@ -19,6 +19,8 @@ pub struct ConversationSummary {
     /// model this conversation pins to. None → follow the app default.
     pub profile_id: Option<String>,
     pub model: Option<String>,
+    /// Per-conversation thinking mode (pass 4): nil/"low"/"medium"/"high".
+    pub thinking: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -31,6 +33,9 @@ pub struct ChatMessage {
     pub tool_calls_json: Option<String>,
     /// For tool-result rows: which assistant tool_call id this answers (M5).
     pub tool_call_id: Option<String>,
+    /// Chain-of-thought text the model emitted for this turn (pass 4). Never
+    /// sent back to the model in history.
+    pub reasoning: Option<String>,
     pub created_at: f64,
 }
 
@@ -117,6 +122,7 @@ impl Db {
                 content TEXT NOT NULL DEFAULT '',
                 tool_calls_json TEXT,
                 tool_call_id TEXT,
+                reasoning TEXT,
                 created_at REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
@@ -134,6 +140,8 @@ impl Db {
         for sql in [
             "ALTER TABLE conversations ADD COLUMN profile_id TEXT",
             "ALTER TABLE conversations ADD COLUMN model TEXT",
+            "ALTER TABLE messages ADD COLUMN reasoning TEXT",
+            "ALTER TABLE conversations ADD COLUMN thinking TEXT",
         ] {
             let _ = self.conn.lock().unwrap().execute(sql, []);
         }
@@ -185,7 +193,7 @@ impl Db {
         let mut stmt = conn.prepare(
             "SELECT c.id, c.title, c.created_at, c.updated_at, c.pinned,
                     (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id),
-                    c.profile_id, c.model
+                    c.profile_id, c.model, c.thinking
              FROM conversations c
              WHERE c.archived = 0
              ORDER BY c.pinned DESC, c.updated_at DESC",
@@ -201,6 +209,7 @@ impl Db {
                     message_count: r.get(5)?,
                     profile_id: r.get(6)?,
                     model: r.get(7)?,
+                    thinking: r.get(8)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -210,7 +219,7 @@ impl Db {
     pub fn get_messages(&self, conversation_id: &str) -> Result<Vec<ChatMessage>, YoaError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, role, content, tool_calls_json, tool_call_id, created_at
+            "SELECT id, conversation_id, role, content, tool_calls_json, tool_call_id, reasoning, created_at
              FROM messages WHERE conversation_id = ?1 ORDER BY created_at, rowid",
         )?;
         let rows = stmt
@@ -226,17 +235,19 @@ impl Db {
         role: &str,
         content: &str,
         tool_calls_json: Option<&str>,
+        reasoning: Option<&str>,
     ) -> Result<String, YoaError> {
         let id = uuid_v4();
         self.conn.lock().unwrap().execute(
-            "INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO messages (id, conversation_id, role, content, tool_calls_json, reasoning, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 id,
                 conversation_id,
                 role,
                 content,
                 tool_calls_json,
+                reasoning,
                 Self::now()
             ],
         )?;
@@ -287,6 +298,19 @@ impl Db {
                 if clear { None } else { profile_id },
                 if clear { None } else { model }
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Per-conversation thinking mode (pass 4). `None` clears the override.
+    pub fn set_conversation_thinking(
+        &self,
+        id: &str,
+        thinking: Option<&str>,
+    ) -> Result<(), YoaError> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE conversations SET thinking = ?2 WHERE id = ?1",
+            params![id, thinking],
         )?;
         Ok(())
     }
@@ -593,7 +617,8 @@ fn map_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
         content: r.get(3)?,
         tool_calls_json: r.get(4)?,
         tool_call_id: r.get(5)?,
-        created_at: r.get(6)?,
+        reasoning: r.get(6)?,
+        created_at: r.get(7)?,
     })
 }
 

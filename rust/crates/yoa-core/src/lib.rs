@@ -64,6 +64,7 @@ impl YoaCore {
         conversation_id: Option<String>,
         user_text: String,
         tools_enabled: bool,
+        thinking: Option<String>,
         callbacks: Box<dyn StreamCallbacks>,
     ) -> u64 {
         let id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
@@ -75,6 +76,7 @@ impl YoaCore {
                 conversation_id,
                 &user_text,
                 tools_enabled,
+                thinking,
                 &*callbacks,
             )
             .await;
@@ -97,13 +99,21 @@ impl YoaCore {
         profile: ProviderProfile,
         conversation_id: String,
         tools_enabled: bool,
+        thinking: Option<String>,
         callbacks: Box<dyn StreamCallbacks>,
     ) -> u64 {
         let id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
         let db = Arc::clone(&self.db);
         let handle = self.runtime.spawn(async move {
-            let result =
-                run_continue(&db, &profile, &conversation_id, tools_enabled, &*callbacks).await;
+            let result = run_continue(
+                &db,
+                &profile,
+                &conversation_id,
+                tools_enabled,
+                thinking,
+                &*callbacks,
+            )
+            .await;
             match result {
                 Ok(done) => callbacks.on_done(done),
                 Err(e) => callbacks.on_error(e.to_string()),
@@ -231,6 +241,16 @@ impl YoaCore {
             .set_conversation_model(&conversation_id, profile_id.as_deref(), model.as_deref())
     }
 
+    /// Per-conversation thinking mode (pass 4). `None` clears the override.
+    pub fn set_conversation_thinking(
+        &self,
+        conversation_id: String,
+        thinking: Option<String>,
+    ) -> Result<(), YoaError> {
+        self.db
+            .set_conversation_thinking(&conversation_id, thinking.as_deref())
+    }
+
     /// Insert a message into an existing conversation (used by Swift for
     /// undo-delete restore, duplicates, imports and tool results).
     pub fn append_message(
@@ -240,8 +260,13 @@ impl YoaCore {
         content: String,
         tool_call_id: Option<String>,
     ) -> Result<String, YoaError> {
-        self.db
-            .append_message(&conversation_id, &role, &content, tool_call_id.as_deref())
+        self.db.append_message(
+            &conversation_id,
+            &role,
+            &content,
+            tool_call_id.as_deref(),
+            None,
+        )
     }
 
     // ---- memory engine (M4) ----
@@ -286,6 +311,8 @@ impl YoaCore {
 pub trait StreamCallbacks: Send + Sync {
     /// Called for each incremental text chunk of the assistant reply.
     fn on_delta(&self, text: String);
+    /// A reasoning (chain-of-thought) delta (pass 4).
+    fn on_reasoning(&self, text: String);
     /// Tool lifecycle events (M5): kind is "requested"; payload is JSON
     /// { "id": str, "name": str, "arguments": str }.
     fn on_tool_event(&self, kind: String, payload_json: String);
@@ -301,6 +328,7 @@ pub trait StreamCallbacks: Send + Sync {
 /// Options for one streaming turn.
 struct TurnOptions {
     tools_enabled: bool,
+    thinking: Option<String>,
 }
 
 fn tools_arg(enabled: bool) -> Option<Vec<serde_json::Value>> {
@@ -321,6 +349,7 @@ async fn run_chat_turn(
     conversation_id: Option<String>,
     user_text: &str,
     tools_enabled: bool,
+    thinking: Option<String>,
     callbacks: &dyn StreamCallbacks,
 ) -> Result<String, YoaError> {
     let conv_id = match conversation_id {
@@ -328,7 +357,7 @@ async fn run_chat_turn(
         None => db.create_conversation(None)?,
     };
     let history = {
-        db.append_message(&conv_id, "user", user_text, None)?;
+        db.append_message(&conv_id, "user", user_text, None, None)?;
         db.get_messages(&conv_id)?
     };
     stream_assistant(
@@ -336,7 +365,10 @@ async fn run_chat_turn(
         profile,
         &conv_id,
         &history,
-        TurnOptions { tools_enabled },
+        TurnOptions {
+            tools_enabled,
+            thinking,
+        },
         callbacks,
     )
     .await
@@ -348,6 +380,7 @@ async fn run_continue(
     profile: &ProviderProfile,
     conversation_id: &str,
     tools_enabled: bool,
+    thinking: Option<String>,
     callbacks: &dyn StreamCallbacks,
 ) -> Result<String, YoaError> {
     let history = db.get_messages(conversation_id)?;
@@ -356,7 +389,10 @@ async fn run_continue(
         profile,
         conversation_id,
         &history,
-        TurnOptions { tools_enabled },
+        TurnOptions {
+            tools_enabled,
+            thinking,
+        },
         callbacks,
     )
     .await
@@ -374,6 +410,7 @@ async fn stream_assistant(
     callbacks: &dyn StreamCallbacks,
 ) -> Result<String, YoaError> {
     let mut content = String::new();
+    let mut reasoning = String::new();
     let mut tool_calls = Vec::new();
     client::stream_chat(
         profile,
@@ -382,17 +419,20 @@ async fn stream_assistant(
         &mut tool_calls,
         &CallbackSink(callbacks),
         tools_arg(options.tools_enabled).as_deref(),
+        &mut reasoning,
+        options.thinking.as_deref(),
     )
     .await?;
 
     if tool_calls.is_empty() {
         let payload = {
-            let message_id = db.append_message(conv_id, "assistant", &content, None)?;
+            let message_id = db.append_message(conv_id, "assistant", &content, None, None)?;
             db.maybe_autotitle(conv_id)?;
             serde_json::json!({
                 "conversation_id": conv_id,
                 "message_id": message_id,
                 "content": content,
+                "reasoning": reasoning,
                 "finish_reason": "stop",
                 "tool_calls": [],
             })
@@ -414,11 +454,12 @@ async fn stream_assistant(
             .collect::<Vec<_>>(),
     )
     .map_err(|e| YoaError::Storage(format!("tool_calls json: {e}")))?;
-    let message_id = db.append_message(conv_id, "assistant", &content, Some(&calls_json))?;
+    let message_id = db.append_message(conv_id, "assistant", &content, Some(&calls_json), None)?;
     let payload = serde_json::json!({
         "conversation_id": conv_id,
         "message_id": message_id,
         "content": content,
+        "reasoning": reasoning,
         "finish_reason": "tool_calls",
         "tool_calls": tool_calls.iter().map(|c| serde_json::json!({
             "id": c.id, "name": c.name, "arguments": c.arguments_json
@@ -435,6 +476,10 @@ struct CallbackSink<'a>(&'a dyn StreamCallbacks);
 impl client::StreamSink for CallbackSink<'_> {
     fn on_delta(&self, text: &str) {
         self.0.on_delta(text.to_string());
+    }
+
+    fn on_reasoning(&self, text: &str) {
+        self.0.on_reasoning(text.to_string());
     }
 
     fn on_tool_call(&self, id: &str, name: &str, arguments_json: &str) {

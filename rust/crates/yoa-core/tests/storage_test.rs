@@ -41,8 +41,9 @@ fn conversation_crud_roundtrip() {
 fn messages_append_and_cascade_delete() {
     let db = temp_db();
     let conv = db.create_conversation(None).unwrap();
-    db.append_message(&conv, "user", "first", None).unwrap();
-    db.append_message(&conv, "assistant", "reply", None)
+    db.append_message(&conv, "user", "first", None, None)
+        .unwrap();
+    db.append_message(&conv, "assistant", "reply", None, None)
         .unwrap();
     let msgs = db.get_messages(&conv).unwrap();
     assert_eq!(msgs.len(), 2);
@@ -62,6 +63,7 @@ fn autotitle_only_once() {
         "user",
         "What is the meaning of rust ownership and lifetimes in practice?",
         None,
+        None,
     )
     .unwrap();
     db.maybe_autotitle(&conv).unwrap();
@@ -70,7 +72,8 @@ fn autotitle_only_once() {
     assert!(title1.chars().count() <= 50);
 
     db.rename_conversation(&conv, "manual").unwrap();
-    db.append_message(&conv, "assistant", "ok", None).unwrap();
+    db.append_message(&conv, "assistant", "ok", None, None)
+        .unwrap();
     db.maybe_autotitle(&conv).unwrap();
     // auto_title_done already set; manual rename survives
     assert_eq!(db.list_conversations().unwrap()[0].title, "manual");
@@ -84,6 +87,7 @@ fn autotitle_truncates_multibyte_safely() {
         &conv,
         "user",
         &"日本語のテキストがとても長くてタイトルに収まらない場合のテストです。".repeat(3),
+        None,
         None,
     )
     .unwrap();
@@ -276,4 +280,31 @@ fn model_caps_default_matches_record() {
         context_window: 0,
     };
     assert!(caps.tools);
+}
+
+#[test]
+fn message_reasoning_roundtrip() {
+    let db = temp_db();
+    let conv = db.create_conversation(None).unwrap();
+    db.append_message(&conv, "user", "hi", None, None).unwrap();
+    db.append_message(&conv, "assistant", "reply", None, Some("chain of thought"))
+        .unwrap();
+    let msgs = db.get_messages(&conv).unwrap();
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0].reasoning, None);
+    assert_eq!(msgs[1].reasoning.as_deref(), Some("chain of thought"));
+}
+
+#[test]
+fn conversation_thinking_roundtrip() {
+    let db = temp_db();
+    let conv = db.create_conversation(None).unwrap();
+    assert_eq!(db.list_conversations().unwrap()[0].thinking, None);
+    db.set_conversation_thinking(&conv, Some("high")).unwrap();
+    assert_eq!(
+        db.list_conversations().unwrap()[0].thinking.as_deref(),
+        Some("high")
+    );
+    db.set_conversation_thinking(&conv, None).unwrap();
+    assert_eq!(db.list_conversations().unwrap()[0].thinking, None);
 }
