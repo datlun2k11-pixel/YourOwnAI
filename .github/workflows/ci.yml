@@ -92,3 +92,36 @@ jobs:
           path: |
             build-device.log
           if-no-files-found: ignore
+
+  nightly:
+    # Replace the single "nightly" pre-release with the fresh IPA after
+    # every green main build. Tag nightlies as untested.
+    name: Nightly pre-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: ios-build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    steps:
+      - name: Download IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: YourOwnAI-unsigned-ipa
+      - name: Refresh the nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete nightly --cleanup-tag --yes || true
+          gh release create nightly \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "Nightly (untested)" \
+            --notes "⚠️ **Nightly build — tự động build từ main, CHƯA ĐƯỢC KIỂM THỬ. Cài và dùng cẩn thận.**
+
+⚠️ **Nightly build — automatically built from main, NOT fully tested. Install and use with care.**
+
+Unsigned IPA: sideload with AltStore / Sideloadly / Xcode. Commit: ${{ github.sha }}"
+          gh release upload nightly YourOwnAI-unsigned.ipa
+          ls -la YourOwnAI-unsigned.ipa
