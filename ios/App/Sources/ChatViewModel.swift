@@ -137,7 +137,6 @@ final class ChatViewModel: ObservableObject {
     private var toolResults: [(id: String, exitCode: Int, output: String)] = []
     /// Agent-loop depth guard: consecutive tool rounds in this turn.
     private var toolRounds = 0
-    private let maxToolRounds = 6
 
     private var streamHandle: UInt64?
     /// Coalesces high-frequency deltas into ~30ms UI updates while the raw
@@ -860,8 +859,9 @@ final class ChatViewModel: ObservableObject {
     private func continueConversationWithResults() {
         guard let convID = conversationID else { return }
         toolRounds += 1
-        guard toolRounds <= maxToolRounds else {
-            errorText = "Stopped after \(maxToolRounds) tool rounds to avoid loops."
+        let roundLimit = AppSettings.toolRoundLimit
+        guard roundLimit == 0 || toolRounds <= roundLimit else {
+            errorText = "Stopped after \(roundLimit) consecutive tool rounds (adjust in Settings; 0 = unlimited)."
             return
         }
         guard ProfileStore.shared.activeProfile != nil else {

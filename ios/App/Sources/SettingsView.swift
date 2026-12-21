@@ -163,6 +163,38 @@ struct SettingsView: View {
                 ))
             )
             SettingsDivider()
+            HStack(spacing: 12) {
+                Image(systemName: "repeat")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Max tool rounds per turn")
+                    Text("Consecutive commands per reply. 0 = unlimited")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                TextField(
+                    "6",
+                    text: Binding(
+                        get: { String(AppSettings.toolRoundLimit) },
+                        set: { text in
+                            let trimmed = text.trimmingCharacters(in: .whitespaces)
+                            if let n = Int(trimmed), n >= 0, n <= 99 {
+                                AppSettings.toolRoundLimit = n
+                            }
+                        }
+                    )
+                )
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .font(.body.monospacedDigit())
+                .frame(width: 64)
+                .textFieldStyle(.roundedBorder)
+            }
+            .padding(.horizontal, DS.hPadding)
+            .frame(minHeight: DS.rowMinHeight)
+            SettingsDivider()
             SettingsRow(
                 icon: "rectangle.expand.vertical",
                 title: "Expand tool output while running",

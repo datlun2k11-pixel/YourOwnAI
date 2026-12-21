@@ -5,6 +5,7 @@ import Foundation
 enum AppSettings {
     private static let toolsKey = "yoa.sandboxTools.v1"
     private static let askKey = "yoa.askBeforeRun.v1"
+    private static let roundLimitKey = "yoa.toolRoundLimit.v1"
     private static let memoryKey = "yoa.memoryEnabled.v1"
     private static let sidebarAnimKey = "yoa.sidebarAnimation.v1"
 
@@ -25,6 +26,12 @@ enum AppSettings {
     static var autoExpandRunning: Bool {
         get { UserDefaults.standard.object(forKey: "yoa.autoExpandRunning.v1") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "yoa.autoExpandRunning.v1") }
+    }
+
+    /// Consecutive tool rounds the model may run per turn; 0 = unlimited.
+    static var toolRoundLimit: Int {
+        get { UserDefaults.standard.object(forKey: roundLimitKey) as? Int ?? 6 }
+        set { UserDefaults.standard.set(newValue, forKey: roundLimitKey) }
     }
 
     /// Whether memory facts are injected into the system prompt (M4).
