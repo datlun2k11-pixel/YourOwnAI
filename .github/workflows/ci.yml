@@ -113,15 +113,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          NOTES=$'⚠️ **Nightly build — tự động build từ main, CHƯA ĐƯỢC KIỂM THỬ. Cài và dùng cẩn thận.**\n\n⚠️ **Nightly build — automatically built from main, NOT fully tested. Install and use with care.**\n\nUnsigned IPA: sideload with AltStore / Sideloadly / Xcode.\n\nCommit: ${{ github.sha }}'
           gh release delete nightly --cleanup-tag --yes || true
           gh release create nightly \
             --target "${{ github.sha }}" \
             --prerelease \
             --title "Nightly (untested)" \
-            --notes "⚠️ **Nightly build — tự động build từ main, CHƯA ĐƯỢC KIỂM THỬ. Cài và dùng cẩn thận.**
-
-⚠️ **Nightly build — automatically built from main, NOT fully tested. Install and use with care.**
-
-Unsigned IPA: sideload with AltStore / Sideloadly / Xcode. Commit: ${{ github.sha }}"
+            --notes "$NOTES"
           gh release upload nightly YourOwnAI-unsigned.ipa
           ls -la YourOwnAI-unsigned.ipa
