@@ -41,25 +41,6 @@ static BOOL _bootFinished = NO;
 // late caller and hang every later tool run forever.
 static NSMutableArray<void (^)(NSError * _Nullable)> *_pendingBootCompletions;
 
-+ (void)finishBoot:(nullable NSError *)error
-      andComplete:(nullable void(^)(NSError * _Nullable))direct {
-    NSArray *pending = nil;
-    @synchronized(self) {
-        _bootFinished = YES;
-        pending = _pendingBootCompletions;
-        _pendingBootCompletions = [NSMutableArray array];
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (direct) direct(error);
-        for (void (^block)(NSError * _Nullable)) in pending) block(error);
-    });
-}
-
-+ (NSError *)bootUnavailableError {
-    return [NSError errorWithDomain:@"YOASandbox" code:1
-                           userInfo:@{NSLocalizedDescriptionKey: _bootErrorText ?: @"sandbox unavailable"}];
-}
-
 @implementation YOASandbox
 
 + (YOASandboxState)state {
@@ -83,6 +64,25 @@ static NSMutableArray<void (^)(NSError * _Nullable)> *_pendingBootCompletions;
         _bootQueue = dispatch_queue_create("app.yourownai.sandbox.boot", DISPATCH_QUEUE_SERIAL);
         _pendingBootCompletions = [NSMutableArray array];
     }
+}
+
++ (void)finishBoot:(nullable NSError *)error
+       andComplete:(nullable void(^)(NSError * _Nullable))direct {
+    NSArray *pending = nil;
+    @synchronized(self) {
+        _bootFinished = YES;
+        pending = _pendingBootCompletions;
+        _pendingBootCompletions = [NSMutableArray array];
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (direct) direct(error);
+        for (void (^block)(NSError * _Nullable)) in pending) block(error);
+    });
+}
+
++ (NSError *)bootUnavailableError {
+    return [NSError errorWithDomain:@"YOASandbox" code:1
+                           userInfo:@{NSLocalizedDescriptionKey: _bootErrorText ?: @"sandbox unavailable"}];
 }
 
 + (void)bootWithProgress:(void(^)(double, NSString *))progress
