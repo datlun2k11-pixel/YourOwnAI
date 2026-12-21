@@ -137,6 +137,7 @@ struct DiagnosticsView: View {
                     report += (isErr ? "[stderr] " : "") + line + "\n"
                 }
             },
+            onStart: nil,
             completion: { code, _ in
                 Task { @MainActor in
                     report += "exit \(code)\n\n"

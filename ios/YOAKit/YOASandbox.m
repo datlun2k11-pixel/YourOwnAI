@@ -121,11 +121,13 @@ static BOOL _bootStarted = NO;
 + (int)runCommand:(NSString *)command
           timeout:(NSTimeInterval)timeout
       lineHandler:(void(^)(NSString *, BOOL))lineHandler
+           onStart:(void(^)(int))onStart
        completion:(void(^)(NSInteger, NSError *))completion {
     if (_state != YOASandboxStateReady) {
         NSError *err = [NSError errorWithDomain:@"YOASandbox" code:10
                                        userInfo:@{NSLocalizedDescriptionKey: @"sandbox not ready"}];
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (onStart) onStart(-1);
             if (completion) completion(-1, err);
         });
         return -1;
@@ -144,6 +146,10 @@ static BOOL _bootStarted = NO;
                                                                     object:nil
                                                                   userInfo:@{@"line": line, @"isStdErr": @(isStdErr)}];
                 if (lineHandler) lineHandler(line, isStdErr);
+            });
+        } onStart:^(int pid) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (onStart) onStart(pid);
             });
         }];
 
@@ -164,8 +170,8 @@ static BOOL _bootStarted = NO;
         });
     });
 
-    // PID is not known until the guest spawns; callers use the finish
-    // notification / kill-by-command tracking. Return 0 for "scheduled".
+    // The real guest pid arrives through onStart; Stop uses it to kill the
+    // process. The int return stays 0 for "scheduled" (API compatibility).
     return 0;
 }
 

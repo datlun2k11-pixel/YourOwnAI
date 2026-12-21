@@ -756,7 +756,7 @@ final class ChatViewModel: ObservableObject {
                     self.toolFinished(id: id, exitCode: -1, output: "Boot failed: \(error.localizedDescription)")
                     return
                 }
-                let pid = YOASandbox.runCommand(
+                _ = YOASandbox.runCommand(
                     card.command,
                     timeout: 60,
                     lineHandler: { [weak self] line, isErr in
@@ -765,6 +765,14 @@ final class ChatViewModel: ObservableObject {
                             if !c.output.isEmpty { c.output += "\n" }
                             c.output += (isErr ? "[stderr] " : "") + line
                             self?.toolCards[id] = c
+                        }
+                    },
+                    onStart: { pid in
+                        Task { @MainActor in
+                            if var c = self?.toolCards[id] {
+                                c.pid = pid
+                                self?.toolCards[id] = c
+                            }
                         }
                     },
                     completion: { [weak self] exitCode, cmdError in
@@ -780,7 +788,6 @@ final class ChatViewModel: ObservableObject {
                         }
                     }
                 )
-                card.pid = pid
                 self.toolCards[id] = card
             }
         }

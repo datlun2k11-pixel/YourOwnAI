@@ -143,6 +143,11 @@ struct TerminalScreen: View {
                     output += line + "\n"
                 }
             },
+            onStart: { pid in
+                Task { @MainActor in
+                    currentPID = pid
+                }
+            },
             completion: { exitCode, error in
                 Task { @MainActor in
                     if let error, !error.localizedDescription.isEmpty {

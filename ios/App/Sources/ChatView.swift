@@ -273,12 +273,16 @@ struct MessageBubble: View {
                     .padding(.top, 2)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    Markdown(row.text + (row.isStreaming ? " ▍" : ""))
-                        .markdownTheme(.chat)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
+                    // Subviews take plain values so SwiftUI skips their body
+                    // while only the other field is streaming (MarkdownUI
+                    // re-parsing the same text 30×/s was the device lag).
+                    MessageMarkdownView(text: row.text, streaming: row.isStreaming)
                     if !row.reasoning.isEmpty {
-                        ReasoningBlock(row: row)
+                        ReasoningBlock(
+                            reasoning: row.reasoning,
+                            isStreaming: row.isStreaming,
+                            started: row.reasoningStarted
+                        )
                     }
                 }
             }
@@ -288,43 +292,95 @@ struct MessageBubble: View {
     }
 }
 
-/// Collapsible reasoning trace (pass 4c). Shown only when the model actually
-/// emitted chain-of-thought text, so the control is never inert.
-struct ReasoningBlock: View {
-    let row: ChatRow
+/// The assistant bubble text. Input is a plain String so SwiftUI skips the
+/// body (and MarkdownUI's parse) while reasoning deltas update the row.
+private struct MessageMarkdownView: View, Equatable {
+    let text: String
+    let streaming: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.streaming == rhs.streaming
+    }
 
     var body: some View {
-        DisclosureGroup {
-            Text(row.reasoning)
-                .font(.footnote.monospaced())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        Markdown(text + (streaming ? " ▍" : ""))
+            .markdownTheme(.chat)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+    }
+}
+
+/// Collapsible reasoning trace (pass 4c/4e). Takes plain values so SwiftUI
+/// skips the body while only the reply text streams. While the model is
+/// still thinking only a bounded tail of the trace is laid out — laying out
+/// thousands of monospaced chars 30×/s was the device lag.
+struct ReasoningBlock: View, Equatable {
+    let reasoning: String
+    let isStreaming: Bool
+    let started: Date?
+
+    @State private var expanded = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isStreaming == rhs.isStreaming && lhs.started == rhs.started
+            && lhs.reasoning.count == rhs.reasoning.count
+            && lhs.displayReasoning == rhs.displayReasoning
+    }
+
+    /// Bounded tail while streaming; full trace once the turn is done.
+    var displayReasoning: String {
+        guard isStreaming, reasoning.count > tailLimit else { return reasoning }
+        return String(reasoning.suffix(tailLimit))
+    }
+
+    private var tailLimit: Int { 1200 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                Haptics.selection()
+                withAnimation(Motion.spring(response: 0.25, damping: 0.85)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "brain.head.profile")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(title)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                ScrollView {
+                    Text(displayReasoning)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 260)
                 .padding(8)
                 .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8))
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "brain.head.profile")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(title)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
+                .transition(.opacity)
             }
         }
-        .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel(title)
     }
 
     private var title: String {
-        if row.isStreaming {
-            if let started = row.reasoningStarted {
+        if isStreaming {
+            if let started {
                 return String(format: "Thinking… %.0fs", Date().timeIntervalSince(started))
             }
             return "Thinking…"
         }
-        if let started = row.reasoningStarted {
+        if let started {
             return String(format: "Thought for %.0fs", Date().timeIntervalSince(started))
         }
         return "Thinking"

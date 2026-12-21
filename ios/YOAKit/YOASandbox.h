@@ -47,6 +47,7 @@ extern NSString *const YOASandboxCommandDidFinishNotification;  // userInfo: exi
 + (int)runCommand:(NSString *)command
           timeout:(NSTimeInterval)timeout
         lineHandler:(nullable void(^)(NSString *line, BOOL isStdErr))lineHandler
+           onStart:(nullable void(^)(int pid))onStart
          completion:(void(^)(NSInteger exitCode, NSError * _Nullable error))completion;
 
 /// Kill a guest process by pid (stop button / timeouts).
