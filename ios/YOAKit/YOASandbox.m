@@ -76,7 +76,9 @@ static NSMutableArray<void (^)(NSError * _Nullable)> *_pendingBootCompletions;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         if (direct) direct(error);
-        for (void (^block)(NSError * _Nullable)) in pending) block(error);
+        for (void (^block)(NSError * _Nullable) in pending) {
+            block(error);
+        }
     });
 }
 
