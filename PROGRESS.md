@@ -135,3 +135,31 @@ testing happens on real devices via unsigned IPA artifacts).
 - **Vision 503s** — NVIDIA's image safety scanner rejects test photos
   server-side; not app-side. Vision stays unverified on device until NIM
   behaves.
+
+## Device-test fixes, round 2 (2026-12-21)
+
+Reported after nightly testing: sandbox still hangs on tool commands; chat
+sometimes repeats the assistant text; no thinking indicator after tool
+execution; chat doesn't autoscroll after tool output; keyboard stays up after
+sending.
+
+- ChatViewModel: delta/reasoning now target the streaming row by lookup, not
+  "last row" — toolcall cards appended mid-stream used to steal the stream
+  tail and leave a stale placeholder, which finishStream then duplicated as a
+  second assistant bubble (the repeated-text bug). finishStream replaces the
+  streaming row wherever it sits and is idempotent by message id.
+- ChatView: autoscroll funnels rows AND tool-card changes through a delayed
+  bottom-anchor jump (LazyVStack needs a tick to lay out new rows); tool
+  output growth now keeps the view pinned. ToolCardState made Equatable.
+- send() resigns the keyboard.
+- Sandbox hang (root-cause hunting): the fork's freeze_watch.h documents a
+  real field case of the iSH guest wedging with a spawn that never returns,
+  so the executor now (a) checks task_start's return and destroys the task on
+  failure instead of leaving a process that never exits, (b) spawns on its
+  own queue with a 10s fail-fast — a wedged kernel reports "guest kernel not
+  responding" instead of hanging the tool for the full timeout, (c) logs a
+  stage ring buffer (spawn-start/ok/failed/stuck, exit, finalize, kill,
+  sync-timeout) visible in Sandbox diagnostics ("Executor events") and in the
+  device console as [yoa-exec]. If a hang recurs, the last event names the
+  stuck stage.
+- Commits: ish fork 11f0e57+c709e9a (submodule pin), app 3b1a497+a11fc08+3ce2dfb.
