@@ -1,4 +1,4 @@
 [submodule "ish"]
 	path = ish
-	url = https://github.com/OpenMinis/ish-arm64.git
+	url = https://github.com/datlun2k11-pixel/ish-arm64.git
 	branch = master
