@@ -116,3 +116,22 @@ testing happens on real devices via unsigned IPA artifacts).
   when the model has vision (info notice otherwise); videos are sampled
   into 8 keyframes staged as images. Unsupported types surface an info
   notice instead of failing silently.
+## Device-test fixes
+- **Tool output lost / sandbox "hang"** — ISHShellExecutor snapshotted
+  stdout the moment the guest process exited, while pipe readers poll every
+  10ms; fast commands (`free -h`, `which`, …) wrote and exited inside that
+  window, so the result could be empty, and a reader that woke after the
+  completion flag skipped reading the pipe entirely. Completion now waits
+  for both readers to drain (with a 300ms post-completion grace and a 2s
+  safety net) and snapshots output after they finish. Stop also works now:
+  `runCommand` reports the real guest pid through a new `onStart` callback
+  (it previously returned 0, so the stop button killed nothing).
+- **Reasoning lag** — every ~30ms stream flush re-evaluated the whole
+  MessageBubble, re-parsing the unchanged markdown and re-laying-out the
+  full monospaced reasoning text. The bubble is split into
+  value-equal subviews (SwiftUI skips unchanged inputs) and the reasoning
+  trace lays out a bounded 1200-char tail while streaming; the full trace
+  is only built when expanded, inside a height-capped scroll view.
+- **Vision 503s** — NVIDIA's image safety scanner rejects test photos
+  server-side; not app-side. Vision stays unverified on device until NIM
+  behaves.
