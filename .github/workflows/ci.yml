@@ -12,8 +12,10 @@ concurrency:
 
 jobs:
   rust-checks:
+    # Linux runners are plentiful (macOS ones queue); the Rust checks are
+    # platform-independent for this crate (bundled SQLite, rustls).
     name: Rust (fmt, clippy, test)
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
