@@ -38,8 +38,10 @@ jobs:
         run: cargo test --workspace
 
   ios-build:
+    # Intel runners queue far less than the arm64 pool; cross-compiling
+    # aarch64-apple-ios works the same on x64.
     name: iOS (device build)
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
     needs: rust-checks
     steps:
