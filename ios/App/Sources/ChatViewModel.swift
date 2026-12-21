@@ -767,11 +767,12 @@ final class ChatViewModel: ObservableObject {
                             self?.toolCards[id] = c
                         }
                     },
-                    onStart: { pid in
+                    onStart: { [weak self] pid in
                         Task { @MainActor in
-                            if var c = self?.toolCards[id] {
+                            guard let self else { return }
+                            if var c = self.toolCards[id] {
                                 c.pid = pid
-                                self?.toolCards[id] = c
+                                self.toolCards[id] = c
                             }
                         }
                     },
