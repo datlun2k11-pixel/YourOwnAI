@@ -23,6 +23,35 @@ struct ChatRow: Identifiable, Equatable {
     }
 }
 
+/// Diagnostic ring of chat-loop events (tool queue transitions, stream
+/// starts, completions, watchdog) surfaced in Sandbox diagnostics. A turn
+/// that dies silently leaves its last line here naming the stuck stage.
+enum VMLog {
+    static let lock = NSLock()
+    static var events: [String] = []
+    static var lastProgressAt = Date()
+    static var watchdogGeneration = 0
+
+    static func log(_ line: String) {
+        let stamp = Date().timeIntervalSince1970
+        lock.lock(); defer { lock.unlock() }
+        events.append(String(format: "@%.2f %@", stamp, line))
+        if events.count > 64 { events.removeFirst(events.count - 64) }
+    }
+
+    static func touch() {
+        lock.lock(); defer { lock.unlock() }
+        lastProgressAt = Date()
+    }
+}
+
+extension ChatViewModel {
+    static func recentEvents() -> [String] {
+        VMLog.lock.lock(); defer { VMLog.lock.unlock() }
+        return VMLog.events
+    }
+}
+
 /// Live state of one `run_shell` tool call shown as a collapsible card.
 struct ToolCardState: Identifiable, Equatable {
     let id: String
@@ -439,6 +468,9 @@ final class ChatViewModel: ObservableObject {
         UIApplication.shared.sendAction(
             #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
         )
+        VMLog.log("send: stream started")
+        VMLog.touch()
+        startTurnWatchdog()
 
         let (profile, modelOverride) = resolveEffectiveProfile()
         let callbacks = makeCallbacks()
@@ -599,6 +631,7 @@ final class ChatViewModel: ObservableObject {
     private func appendDelta(_ text: String) {
         guard let idx = streamingRowIndex else { return }
         rows[idx].text += text
+        VMLog.touch()
         flushThrottled()
     }
 
@@ -606,8 +639,10 @@ final class ChatViewModel: ObservableObject {
         guard let idx = streamingRowIndex else { return }
         if rows[idx].reasoningStarted == nil {
             rows[idx].reasoningStarted = Date()
+            VMLog.log("stream: first reasoning delta")
         }
         rows[idx].reasoning += text
+        VMLog.touch()
         flushThrottled()
     }
 
@@ -658,6 +693,7 @@ final class ChatViewModel: ObservableObject {
         } else if !content.isEmpty, !rows.contains(where: { $0.id == messageID }) {
             rows.append(ChatRow(id: messageID, role: "assistant", text: content, reasoning: reasoning))
         }
+        VMLog.log("stream done: finish=\(payload["finish_reason"] as? String ?? "stop") len=\(content.count)")
         // finish haptic, throttled so rapid regenerations don't buzz-spam
         if Date().timeIntervalSince(lastHapticAt) > 0.8 {
             Haptics.notify(.success)
@@ -680,6 +716,7 @@ final class ChatViewModel: ObservableObject {
         isGenerating = false
         streamHandle = nil
         errorText = message
+        VMLog.log("fail: \(message)")
         // Drop the empty streaming placeholder if it never got content.
         if let idx = rows.indices.last, rows[idx].isStreaming, rows[idx].text.isEmpty {
             rows.remove(at: idx)
@@ -704,17 +741,23 @@ final class ChatViewModel: ObservableObject {
         } ?? ""
         rows.append(ChatRow(id: id, role: "toolcall", text: id))
         toolCards[id] = ToolCardState(id: id, command: command)
+        VMLog.log("tool requested \(id) cmd=\(command.prefix(48))")
     }
 
     // MARK: - agent loop (M5)
 
     private func advanceToolQueue() {
-        guard toolAwaitingApproval == nil else { return }
+        guard toolAwaitingApproval == nil else {
+            VMLog.log("queue: waiting for approval, \(toolQueue.count) queued")
+            return
+        }
         guard !toolQueue.isEmpty else {
+            VMLog.log("queue: empty -> continue conversation")
             continueConversationWithResults()
             return
         }
         let next = toolQueue.removeFirst()
+        VMLog.log("queue: running tool \(next)")
         if AppSettings.askBeforeRun {
             toolAwaitingApproval = ToolApproval(
                 id: next, command: toolCards[next]?.command ?? ""
@@ -763,9 +806,11 @@ final class ChatViewModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if let error {
+                    VMLog.log("tool \(id): boot failed: \(error.localizedDescription)")
                     self.toolFinished(id: id, exitCode: -1, output: "Boot failed: \(error.localizedDescription)")
                     return
                 }
+                VMLog.log("tool \(id): boot ok, dispatching command")
                 _ = YOASandbox.runCommand(
                     card.command,
                     timeout: 60,
@@ -789,6 +834,7 @@ final class ChatViewModel: ObservableObject {
                     completion: { [weak self] exitCode, cmdError in
                         Task { @MainActor in
                             guard let self else { return }
+                            VMLog.log("tool \(id): completion exit=\(exitCode) err=\(cmdError?.localizedDescription ?? "nil")")
                             var c = self.toolCards[id] ?? card
                             c.isRunning = false
                             if let cmdError, c.output.isEmpty {
@@ -835,6 +881,9 @@ final class ChatViewModel: ObservableObject {
         appendStreamPlaceholder()
         isGenerating = true
         errorText = nil
+        VMLog.log("continue: round \(toolRounds) streaming again")
+        VMLog.touch()
+        startTurnWatchdog()
         let (profile, modelOverride) = resolveEffectiveProfile()
         let modelID = modelOverride ?? profile.model
         let caps = (try? core.modelCapabilities(profileId: profile.id, model: modelID))
@@ -846,6 +895,29 @@ final class ChatViewModel: ObservableObject {
             thinking: thinkingEffort,
             callbacks: makeCallbacks()
         )
+    }
+}
+
+extension ChatViewModel {
+    /// Fails the turn with a visible error if no stream/tool progress happens
+    /// for 120s — a silent death (dropped callback, wedged provider) should
+    /// never leave a spinner forever again.
+    fileprivate func startTurnWatchdog() {
+        VMLog.lock.lock()
+        VMLog.watchdogGeneration += 1
+        let generation = VMLog.watchdogGeneration
+        VMLog.lock.unlock()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000_000)
+            guard let self, self.isGenerating else { return }
+            VMLog.lock.lock()
+            let idle = Date().timeIntervalSince(VMLog.lastProgressAt)
+            let stale = VMLog.watchdogGeneration == generation
+            VMLog.lock.unlock()
+            guard stale, idle > 110 else { return }
+            VMLog.log("watchdog: no progress for \(Int(idle))s — failing turn")
+            self.fail("Turn stalled: no response for 2 minutes. Try again or check the provider status.")
+        }
     }
 }
 

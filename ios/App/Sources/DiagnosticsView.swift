@@ -19,6 +19,7 @@ struct DiagnosticsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: DS.sectionSpacing) {
                 stateCard
+                chatEventsCard
                 executorEventsCard
                 SettingsSection(title: "Probes", footer: "These commands run inside the guest each time you tap Run — they never leave the device.") {
                     SettingsRow(
@@ -90,6 +91,31 @@ struct DiagnosticsView: View {
         } footerView: {
             if YOASandbox.state == .failed, let err = YOASandbox.bootErrorText {
                 Text(err)
+            }
+        }
+    }
+
+    private var chatEventsCard: some View {
+        SettingsSection(
+            title: "Chat events",
+            footer: "Lifecycle of the last AI turn (send, tools, streaming, watchdog). If a turn dies silently, the last line shows where."
+        ) {
+            let events = ChatViewModel.recentEvents()
+            if events.isEmpty {
+                Text("No chat activity yet.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, DS.hPadding)
+                    .padding(.vertical, 8)
+            } else {
+                ForEach(Array(events.suffix(24).enumerated()), id: \.offset) { _, event in
+                    Text(event)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .padding(.horizontal, DS.hPadding)
+                        .padding(.vertical, 2)
+                }
             }
         }
     }

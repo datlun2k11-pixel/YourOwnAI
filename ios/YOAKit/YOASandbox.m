@@ -34,8 +34,31 @@ NSString *const YOASandboxCommandDidFinishNotification = @"YOASandboxCommandDidF
 static YOASandboxState _state = YOASandboxStateNotStarted;
 static NSString *_bootErrorText = nil;
 static dispatch_queue_t _bootQueue;
-static dispatch_semaphore_t _bootGate;
 static BOOL _bootStarted = NO;
+static BOOL _bootFinished = NO;
+// Boot completions that arrived while the boot was still running; drained
+// when the boot settles. A one-shot semaphore would only ever wake the FIRST
+// late caller and hang every later tool run forever.
+static NSMutableArray<void (^)(NSError * _Nullable)> *_pendingBootCompletions;
+
++ (void)finishBoot:(nullable NSError *)error
+      andComplete:(nullable void(^)(NSError * _Nullable))direct {
+    NSArray *pending = nil;
+    @synchronized(self) {
+        _bootFinished = YES;
+        pending = _pendingBootCompletions;
+        _pendingBootCompletions = [NSMutableArray array];
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (direct) direct(error);
+        for (void (^block)(NSError * _Nullable)) in pending) block(error);
+    });
+}
+
++ (NSError *)bootUnavailableError {
+    return [NSError errorWithDomain:@"YOASandbox" code:1
+                           userInfo:@{NSLocalizedDescriptionKey: _bootErrorText ?: @"sandbox unavailable"}];
+}
 
 @implementation YOASandbox
 
@@ -58,7 +81,7 @@ static BOOL _bootStarted = NO;
 + (void)initialize {
     if (self == [YOASandbox class]) {
         _bootQueue = dispatch_queue_create("app.yourownai.sandbox.boot", DISPATCH_QUEUE_SERIAL);
-        _bootGate = dispatch_semaphore_create(0);
+        _pendingBootCompletions = [NSMutableArray array];
     }
 }
 
@@ -66,18 +89,17 @@ static BOOL _bootStarted = NO;
               completion:(void(^)(NSError *))completion {
     @synchronized(self) {
         if (_bootStarted) {
-            // Someone else is booting / booted: just observe the outcome.
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                dispatch_semaphore_wait(_bootGate, DISPATCH_TIME_FOREVER);
+            if (_bootFinished) {
+                // Boot already settled: report from the recorded state.
+                BOOL ok = (_state == YOASandboxStateReady);
+                NSError *err = ok ? nil : [self bootUnavailableError];
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    if (_state == YOASandboxStateReady) {
-                        if (completion) completion(nil);
-                    } else {
-                        if (completion) completion([NSError errorWithDomain:@"YOASandbox" code:1
-                                                                   userInfo:@{NSLocalizedDescriptionKey: _bootErrorText ?: @"sandbox unavailable"}]);
-                    }
+                    if (completion) completion(err);
                 });
-            });
+            } else {
+                // Boot still running: queue the completion for the settle.
+                if (completion) [_pendingBootCompletions addObject:completion];
+            }
             return;
         }
         _bootStarted = YES;
@@ -102,19 +124,17 @@ static BOOL _bootStarted = NO;
         if (err < 0) {
             NSString *msg = [NSString stringWithFormat:@"iSH kernel boot failed (%d)", err];
             [self setStateInternal:YOASandboxStateFailed errorText:msg];
-            dispatch_semaphore_signal(_bootGate);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (completion) completion([NSError errorWithDomain:@"YOASandbox" code:3 userInfo:@{NSLocalizedDescriptionKey: msg}]);
-            });
+            NSError *bootError = [NSError errorWithDomain:@"YOASandbox" code:3
+                                                 userInfo:@{NSLocalizedDescriptionKey: msg}];
+            [self finishBoot:bootError andComplete:completion];
             return;
         }
 
         [self setStateInternal:YOASandboxStateReady errorText:nil];
-        dispatch_semaphore_signal(_bootGate);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (progress) progress(1.0, @"Ready");
-            if (completion) completion(nil);
         });
+        [self finishBoot:nil andComplete:completion];
     });
 }
 
