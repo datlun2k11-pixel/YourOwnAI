@@ -248,6 +248,7 @@ struct ChatView: View {
 
 struct MessageBubble: View {
     let row: ChatRow
+    @State private var showSelectText = false
 
     var body: some View {
         if row.role == "user" {
@@ -291,11 +292,75 @@ struct MessageBubble: View {
                             started: row.reasoningStarted
                         )
                     }
+                    if !row.isStreaming, !row.text.isEmpty {
+                        assistantActions
+                    }
                 }
+            }
+            .contextMenu {
+                Button {
+                    UIPasteboard.general.string = row.text
+                    Haptics.impact(.light)
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                }
+                Button {
+                    showSelectText = true
+                } label: {
+                    Label("Select Text", systemImage: "text.cursor")
+                }
+            }
+            .sheet(isPresented: $showSelectText) {
+                selectTextSheet
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Assistant: \(row.text)")
         }
+    }
+
+    /// Copy appears once the model finished the turn; MarkdownUI does not
+    /// support in-place text selection, so Select Text opens the raw reply
+    /// in a native selectable view (long-press there selects/copies).
+    private var assistantActions: some View {
+        HStack(spacing: 16) {
+            Button {
+                UIPasteboard.general.string = row.text
+                Haptics.impact(.light)
+            } label: {
+                Label("Copy", systemImage: "doc.on.doc")
+                    .font(.caption2)
+            }
+            .buttonStyle(.borderless)
+            Button {
+                showSelectText = true
+            } label: {
+                Label("Select", systemImage: "text.cursor")
+                    .font(.caption2)
+            }
+            .buttonStyle(.borderless)
+            Spacer()
+        }
+        .tint(.secondary)
+    }
+
+    private var selectTextSheet: some View {
+        NavigationStack {
+            ScrollView {
+                Text(row.text)
+                    .font(.body)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+            }
+            .navigationTitle("Select text")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showSelectText = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
