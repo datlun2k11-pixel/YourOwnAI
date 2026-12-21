@@ -164,6 +164,15 @@ struct SettingsView: View {
             )
             SettingsDivider()
             SettingsRow(
+                icon: "rectangle.expand.vertical",
+                title: "Expand tool output while running",
+                kind: .toggle(Binding(
+                    get: { AppSettings.autoExpandRunning },
+                    set: { AppSettings.autoExpandRunning = $0 }
+                ))
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon: "chevron.left.forwardslash.chevron.right",
                 title: "Terminal",
                 kind: .push { TerminalScreen() }

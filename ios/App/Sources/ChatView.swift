@@ -400,6 +400,12 @@ struct ToolCallCardView: View {
     @ObservedObject var model: ChatViewModel
     @State private var copied = false
 
+    /// The card opens itself while the command runs (when enabled), so live
+    /// output is visible without tapping; the user's manual collapse wins.
+    private var expanded: Bool {
+        !card.collapsed || (card.isRunning && AppSettings.autoExpandRunning)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -421,7 +427,7 @@ struct ToolCallCardView: View {
                         .font(.footnote.monospaced())
                         .lineLimit(1)
                     Spacer()
-                    Image(systemName: card.collapsed ? "chevron.down" : "chevron.up")
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -430,7 +436,7 @@ struct ToolCallCardView: View {
             }
             .buttonStyle(.plain)
 
-            if !card.collapsed {
+            if expanded {
                 Divider()
                 ScrollView {
                     Text(card.output.isEmpty && card.isRunning ? "…" : card.output)

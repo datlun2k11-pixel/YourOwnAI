@@ -39,6 +39,10 @@ struct RootView: View {
             )
         ) {
             Button("Allow", role: .destructive) { model.approveTool() }
+            Button("Always Allow") {
+                AppSettings.askBeforeRun = false
+                model.approveTool()
+            }
             Button("Deny", role: .cancel) { model.denyTool() }
         } message: {
             Text(model.toolAwaitingApproval?.command ?? "")

@@ -163,3 +163,22 @@ sending.
   device console as [yoa-exec]. If a hang recurs, the last event names the
   stuck stage.
 - Commits: ish fork 11f0e57+c709e9a (submodule pin), app 3b1a497+a11fc08+3ce2dfb.
+
+## Boot-gate fix + PTY live output + live-output UX (2026-12-21)
+
+- ROOT CAUSE of the recurring "sandbox hang": YOASandbox used a one-shot
+  dispatch_semaphore as a boot gate — the single signal only ever woke the
+  FIRST late boot caller; every later tool run blocked forever (card spinner,
+  silent turn death). Replaced with a pending-completions list broadcast.
+- Live command output: guest stdout now goes through a PTY (raw mode) so
+  libc line-buffers and cards stream output while the command runs; stderr
+  stays on a pipe (keeps the [stderr] tag). task_start failures destroy the
+  task; spawns fail fast after 10s with "guest kernel not responding".
+- Observability: executor stage ring buffer + ChatViewModel VMLog ring,
+  both surfaced in Sandbox diagnostics; 120s turn watchdog fails stalled
+  turns with a visible error.
+- Live-output UX: tool cards auto-expand while running (new setting
+  "Expand tool output while running", default on); approval alert gained an
+  "Always Allow" button that disables ask-before-run for the session pref.
+- CI: iOS builds stay on macos-26 arm64 (Homebrew dropped Intel support
+  2026-09; -intel tooling installs are unsupported).

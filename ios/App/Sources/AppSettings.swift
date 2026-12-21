@@ -20,6 +20,13 @@ enum AppSettings {
         set { UserDefaults.standard.set(newValue, forKey: askKey) }
     }
 
+    /// Expand a tool card while its command runs, so live output is visible
+    /// without tapping (default on).
+    static var autoExpandRunning: Bool {
+        get { UserDefaults.standard.object(forKey: "yoa.autoExpandRunning.v1") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "yoa.autoExpandRunning.v1") }
+    }
+
     /// Whether memory facts are injected into the system prompt (M4).
     static var memoryEnabled: Bool {
         get { UserDefaults.standard.object(forKey: memoryKey) as? Bool ?? true }
