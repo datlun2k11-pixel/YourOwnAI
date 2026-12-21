@@ -163,8 +163,11 @@ static BOOL _bootStarted = NO;
                 error = [NSError errorWithDomain:@"YOASandbox" code:ISHShellExecutorErrorTimeout
                                         userInfo:@{NSLocalizedDescriptionKey: @"command timed out"}];
             } else if (result.error != ISHShellExecutorErrorNone) {
+                NSString *detail = result.errorOutput.length > 0
+                    ? result.errorOutput
+                    : [NSString stringWithFormat:@"execution error %ld", (long)result.error];
                 error = [NSError errorWithDomain:@"YOASandbox" code:result.error
-                                        userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"execution error %ld", (long)result.error]}];
+                                        userInfo:@{NSLocalizedDescriptionKey: detail}];
             }
             if (completion) completion(result.exitCode, error);
         });
@@ -177,6 +180,10 @@ static BOOL _bootStarted = NO;
 
 + (BOOL)killProcess:(int)pid {
     return [ISHShellExecutor killProcess:pid withSignal:SIGKILL];
+}
+
++ (NSArray<NSString *> *)recentExecutorEvents {
+    return [ISHShellExecutor recentEvents];
 }
 
 @end

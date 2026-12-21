@@ -436,6 +436,9 @@ final class ChatViewModel: ObservableObject {
         appendStreamPlaceholder()
         isGenerating = true
         errorText = nil
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+        )
 
         let (profile, modelOverride) = resolveEffectiveProfile()
         let callbacks = makeCallbacks()
@@ -586,14 +589,21 @@ final class ChatViewModel: ObservableObject {
 
     // MARK: - stream event handling
 
+    /// The in-flight streaming row, wherever it sits in the list. Tool-call
+    /// cards are appended mid-stream, so the streaming row is not always the
+    /// last one.
+    private var streamingRowIndex: Int? {
+        rows.lastIndex(where: { $0.isStreaming })
+    }
+
     private func appendDelta(_ text: String) {
-        guard let idx = rows.indices.last, rows[idx].isStreaming else { return }
+        guard let idx = streamingRowIndex else { return }
         rows[idx].text += text
         flushThrottled()
     }
 
     private func appendReasoning(_ text: String) {
-        guard let idx = rows.indices.last, rows[idx].isStreaming else { return }
+        guard let idx = streamingRowIndex else { return }
         if rows[idx].reasoningStarted == nil {
             rows[idx].reasoningStarted = Date()
         }
@@ -640,12 +650,12 @@ final class ChatViewModel: ObservableObject {
         }
         let reasoning = payload["reasoning"] as? String ?? ""
         let messageID = payload["message_id"] as? String ?? UUID().uuidString
-        if let idx = rows.indices.last, rows[idx].isStreaming {
+        if let idx = streamingRowIndex {
             rows[idx] = ChatRow(
                 id: messageID, role: "assistant", text: content, reasoning: reasoning,
                 isStreaming: false
             )
-        } else if !content.isEmpty {
+        } else if !content.isEmpty, !rows.contains(where: { $0.id == messageID }) {
             rows.append(ChatRow(id: messageID, role: "assistant", text: content, reasoning: reasoning))
         }
         // finish haptic, throttled so rapid regenerations don't buzz-spam

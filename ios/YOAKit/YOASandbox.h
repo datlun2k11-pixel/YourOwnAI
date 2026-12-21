@@ -53,6 +53,10 @@ extern NSString *const YOASandboxCommandDidFinishNotification;  // userInfo: exi
 /// Kill a guest process by pid (stop button / timeouts).
 + (BOOL)killProcess:(int)pid;
 
+/// Last executor lifecycle events (spawn/exit/finalize/timeout) for the
+/// diagnostics screen.
++ (NSArray<NSString *> *)recentExecutorEvents;
+
 @end
 
 NS_ASSUME_NONNULL_END

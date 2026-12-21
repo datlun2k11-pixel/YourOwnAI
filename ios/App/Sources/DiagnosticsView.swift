@@ -19,6 +19,7 @@ struct DiagnosticsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: DS.sectionSpacing) {
                 stateCard
+                executorEventsCard
                 SettingsSection(title: "Probes", footer: "These commands run inside the guest each time you tap Run — they never leave the device.") {
                     SettingsRow(
                         icon: "arrow.triangle.branch",
@@ -89,6 +90,31 @@ struct DiagnosticsView: View {
         } footerView: {
             if YOASandbox.state == .failed, let err = YOASandbox.bootErrorText {
                 Text(err)
+            }
+        }
+    }
+
+    private var executorEventsCard: some View {
+        SettingsSection(
+            title: "Executor events",
+            footer: "Lifecycle of the last sandbox commands. If a command hangs, the last line shows which stage it stopped at (spawn-start = guest never started; no exit line = process never finished)."
+        ) {
+            let events = YOASandbox.recentExecutorEvents()
+            if events.isEmpty {
+                Text("No commands run yet.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, DS.hPadding)
+                    .padding(.vertical, 8)
+            } else {
+                ForEach(Array(events.suffix(20).enumerated()), id: \.offset) { _, event in
+                    Text(event)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .padding(.horizontal, DS.hPadding)
+                        .padding(.vertical, 2)
+                }
             }
         }
     }

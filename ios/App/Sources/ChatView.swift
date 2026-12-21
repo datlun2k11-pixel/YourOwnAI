@@ -112,12 +112,19 @@ struct ChatView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .animation(.spring(response: 0.3, dampingFraction: 0.85), value: model.rows)
-            .onChange(of: model.rows) { new in
-                if let last = new.last {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
+            .animation(.spring(response: 0.3, dampingFraction: 0.85), value: model.toolCards)
+            .onChange(of: model.rows) { _ in scrollToBottom(proxy) }
+            .onChange(of: model.toolCards) { _ in scrollToBottom(proxy) }
+        }
+    }
+
+    /// LazyVStack needs a runloop tick to lay out a freshly appended row
+    /// before scrollTo can reach it, and tool cards grow without touching
+    /// `rows`, so both changes funnel through this delayed bottom-anchor jump.
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                proxy.scrollTo("bottom-anchor", anchor: .bottom)
             }
         }
     }
