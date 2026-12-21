@@ -24,7 +24,7 @@ struct ChatRow: Identifiable, Equatable {
 }
 
 /// Live state of one `run_shell` tool call shown as a collapsible card.
-struct ToolCardState: Identifiable {
+struct ToolCardState: Identifiable, Equatable {
     let id: String
     var command: String
     var output: String = ""
